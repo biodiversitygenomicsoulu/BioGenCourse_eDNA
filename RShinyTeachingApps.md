@@ -14,7 +14,7 @@ Planning tool for calculating maximum sampling effort based on sequencing depth.
   <img src="https://github.com/user-attachments/assets/6a491b8c-4570-4134-9685-9fa890fa33d5" alt="Decontaminator" width="150">
 </a>
 
-OTU table decontamination when using negative control samples in eDNA data. Upload an eDNA OTU table to filter contaminated reads using microDecon. Explore how tuning model parameters can alter the decontamination of eDNA.
+OTU table decontamination when using negative control samples in eDNA data. Upload an eDNA OTU table to filter contaminated reads using microDecon, decontam, or simple subtraction of reads. Explore how tuning model parameters can alter the decontamination of eDNA.
 
 ## 3. eDNAdventure
 
