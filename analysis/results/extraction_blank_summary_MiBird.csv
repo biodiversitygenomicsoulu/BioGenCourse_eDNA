@@ -1,0 +1,9 @@
+"FILTRATION","Marker","n_obs","n_unique_ids","n_with_reads","median_reads","iqr_reads","max_reads"
+"Coffee","MiBird",3,3,3,1759,1507.5,3240
+"Coffee","Teleo2",3,3,3,8330,10667.5,21923
+"PCRnegative","MiBird",3,3,3,2707,1283,2886
+"PCRnegative","Teleo2",3,3,3,92,149,356
+"Passive","MiBird",3,3,3,655,2868,5902
+"Passive","Teleo2",3,3,3,2873,11774,23645
+"Sylphium","MiBird",3,3,3,9112,10757.5,21647
+"Sylphium","Teleo2",3,3,3,76,288.5,643

@@ -1,0 +1,9 @@
+"FILTRATION","Marker","n_obs","median_frac","max_frac"
+"Coffee","MiBird",3,0.2232,0.4111
+"Coffee","Teleo2",3,0.5112,1.3453
+"PCRnegative","MiBird",3,0.3434,0.3662
+"PCRnegative","Teleo2",3,0.0056,0.0218
+"Passive","MiBird",3,0.0831,0.7488
+"Passive","Teleo2",3,0.1763,1.451
+"Sylphium","MiBird",3,1.1561,2.7464
+"Sylphium","Teleo2",3,0.0047,0.0395
