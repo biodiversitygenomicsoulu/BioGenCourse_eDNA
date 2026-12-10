@@ -35,6 +35,7 @@ library(multcompView)
 library(lme4)
 library(lmerTest)
 library(car)
+library(stringr)
 
 My_Theme = theme_set(theme_bw()+theme(
   panel.grid.minor = element_blank(),
@@ -73,11 +74,11 @@ cols.filt <- c(
   "Coffee" = "#1a659e",
   "Passive" = "#dab785",
   "PCRnegative" = "snow3",
-  "Sylphium" = "#70a288"
+  "Sylphium" = "#70a288", "Pooled" = "grey"
 )
 
 #### RUN SETTINGS #######################################################
-num.blanks=27 # how many columns of blanks/negative control samples?
+num.blanks=26 # how many columns of blanks/negative control samples?
 SAMPLE="Sample_ID" # name of metadata column with sample IDs
 OTU_ID="OTU_ID" # name of OTU ID column in OTU table
 GROUPING="TREATMENT" # name of grouping variable column in metadata
@@ -87,7 +88,7 @@ distance.method="bray" #choose distance method for community dissimilarity ordin
 
 #### READ IN OTU TABLE ##################################################
 otutab.raw=read_excel(file.path(paths$data_raw, "combined_data_read_table.xlsx"))  # raw OTU table, with Unique ID/OTU_ID as first column, apscale taxonomic information
-otutab.predecon=otutab.raw[,c(1:257)] # select only OTU ID and numerical read count columns
+otutab.predecon=otutab.raw[,c(1:203)] # select only OTU ID and numerical read count columns
 otutab.predecon[, -1] <- lapply(otutab.predecon[, -1], function(x) {
   if(is.character(x)) as.numeric(trimws(x)) else x
 })
@@ -95,7 +96,7 @@ otutab.predecon[, -1] <- lapply(otutab.predecon[, -1], function(x) {
 otutab.predecon <- otutab.predecon[rowSums(otutab.predecon[, -1]) != 0, ]
 # Remove zero-sum columns (keep ID column)
 otutab.predecon <- otutab.predecon[, c(1, which(colSums(otutab.predecon[, -1]) != 0) + 1)]
-apscale.info=otutab.raw[,c(1,258:ncol(otutab.raw))] # select taxonomic info and other columns from apscale
+apscale.info=otutab.raw[,c(1,204:ncol(otutab.raw))] # select taxonomic info and other columns from apscale
 #########################################################################
 
 #### READ IN METADATA FILE #############################################
@@ -373,7 +374,7 @@ data=subset(data, Genus !="Cranioleuca") # if taxonomy information is present in
 
 
 row.names(data)=data[[OTU_ID]]
-final=data[,2:230] # Update me!!
+final=data[,2:177] # Update me!!
 rownames(final)=data[["OTU_ID"]]
 
 final.t=as.data.frame(t(final))
@@ -405,7 +406,7 @@ taxa[[OTU_ID]]=rownames(taxa)
 
 This code prepares three versions of your OTU table (raw counts, Hellinger-transformed, and eDNA index), then lets you choose one for downstream analysis. The final steps transpose the table so taxa become columns and samples become rows, then merges it with site metadata for statistical testing.
 
-#### Raw Reads (no transformation)
+#### Vertebrate Reads (no transformation)
 
 ```{r}
 # Raw reads OTU table only, no metadata
@@ -814,7 +815,7 @@ sum_reads <- function(mat, stage_name, otu_col = "OTU_ID") {
 }
 
 reads_by_stage <- bind_rows(
-  sum_reads(otutab.raw[, 1:257, drop = FALSE], "raw"),
+  sum_reads(otutab.raw[, 1:203, drop = FALSE], "raw"),
   sum_reads(decontaminated.table, "postdecon"),
   sum_reads(table.reads, "final")
 )
@@ -1391,6 +1392,8 @@ print(paste("Target coverage:", target_coverage))
 metadata_subset <- metadata[metadata$Sample_ID %in% colnames(table_pa_clean), ]
 metadata_subset <- metadata_subset[match(colnames(table_pa_clean), metadata_subset$Sample_ID), ]
 
+treatments <- unique(metadata_subset$TREATMENT)
+
 # Get treatments in alphabetical order (same as ggiNEXT)
 treatments_sorted <- sort(treatments)
 
@@ -1670,127 +1673,7 @@ ggsave(
 ```
 
 
-### Observed vs Estimated
-
-```{r}
-info_data=DataInfo(treatment_data, datatype="incidence_freq") # method coverages
-info_data
-
-coverage_data=estimateD(
-    treatment_data,
-    datatype = "incidence_freq",
-    base = "coverage",
-    level = 0.5,
-    q = 0
-)
-
-coverage_data=merge(coverage_data, info_data, by="Assemblage")
-
-hill_df_cov=coverage_data %>% 
-  dplyr::select(Assemblage, Order.q, qD, qD.UCL, qD.LCL, S.obs, SC.y) %>%
-  tidyr::pivot_wider(
-    names_from=Order.q,
-    values_from=qD,
-    names_prefix="Hill_q"
-  )
-hill_df_cov
-
-
-#hill_df_cov$Assemblage <- factor(hill_df_cov$Assemblage, levels = names(cols.method))
-
-ggplot(hill_df_cov,
-       aes(x = Hill_q0,
-           y = Assemblage)) +
-  geom_errorbarh(
-    aes(xmin = qD.LCL,
-        xmax = qD.UCL,
-        color = Assemblage),
-    height = 0.2,
-    linewidth = 0.8
-  ) +
-  geom_point(
-    aes(color = Assemblage),
-    size = 3
-  ) +
-  scale_color_manual(values = cols.method) +
-  theme_bw(base_size = 14) +theme(legend.position = "none") +
-  labs(
-    x = "Estimated ASV richness (q = 0)",
-    y = NULL,
-    color = NULL
-  )
-
-plot_df <- hill_df_cov %>%
-  dplyr::select(Assemblage, S.obs, Hill_q0, qD.LCL, qD.UCL) %>%
-  pivot_longer(
-    cols = c(S.obs, Hill_q0),
-    names_to = "Estimate",
-    values_to = "Richness"
-  ) %>%
-  dplyr::mutate(
-    Estimate = factor(
-      Estimate,
-      levels = c("S.obs", "Hill_q0"),
-      labels = c("Observed richness", 
-                 "Coverage-standardized richness")
-    )
-  )
-
-plot_df$Assemblage <- factor(
-  plot_df$Assemblage,
-  levels = hill_df_cov$Assemblage[order(hill_df_cov$Hill_q0)]
-)
-
-coveragevsobserved=ggplot(plot_df,
-       aes(x = Richness,
-           y = Assemblage,
-           color = Assemblage,
-           shape = Estimate)) +
-  geom_errorbarh(
-    data = hill_df_cov,
-    aes(
-      y = reorder(Assemblage, Hill_q0),
-      xmin = qD.LCL,
-      xmax = qD.UCL
-    ),
-    height = 0.15,
-    linewidth = 0.5,
-    inherit.aes = FALSE
-  ) +
-  geom_point(
-    size = 3
-  ) +
-  scale_color_manual(values = cols.method, guide = "none") +
-  scale_shape_manual(
-    values = c(
-      "Observed richness" = 16,
-      "Coverage-standardized richness" = 17
-    )
-  ) +
-  theme_bw(base_size = 14) +
-  labs(
-    x = "ASV richness (q = 0)",
-    y = NULL,
-    color = NULL,
-    shape = NULL
-  ) + theme(legend.position = "top")
-
-
-ggsave(
-  filename=file.path(paths$results_figs,paste0("richness_obs_vs_est_", GROUPING, ".pdf")),
-  plot    =coveragevsobserved,
-  width   =8,
-  height  =5,
-  units   ="in",
-  device  =cairo_pdf,
-  family  ="Arial"
-)
-```
-
-
 ## 5. Sampling effort
-
-This code creates two types of accumulation curves: a sequence depth rarefaction curve showing how many distinct organisms (MOTUs) you detect as you sequence more reads per sample, and sample rarefaction curves showing how taxonomic coverage increases as you include more samples. The sample curves are generated both for all data combined and separately for different groups (defined by your GROUPING variable, like sites or treatments), using the iNEXT package to interpolate and extrapolate the curves with confidence intervals.
 
 ### Sequence depth rarefaction
 
@@ -1798,8 +1681,7 @@ This code creates two types of accumulation curves: a sequence depth rarefaction
 rarecurve(table.reads.t, step = 1000, col = rainbow(nrow(table.reads.t)), label = F, xlab = "Sequence Depth",  ylab = "MOTUs")
 ```
 
-## 6. Indicator taxa
-This code aggregates OTUs by a higher taxonomic rank (e.g., genus or family), then runs indicator species analysis (IndVal) to identify which taxa are significantly associated with specific groups (e.g., sites or treatments). It filters significant indicators (adjusted p < 0.15), then creates a faceted time-series plot showing how the abundance of each indicator taxon changes over time, with separate panels for each group and each indicator taxon, using violin-boxplots and a dashed line connecting medians.
+## 6. Heatmap of taxa
 
 ### Aggregate OTU table
 
@@ -1821,8 +1703,6 @@ com=as.data.frame(com)
 ncom=ncol(com)
 ```
 
-
-## 7. Heatmap
 
 ### Pooled
 
@@ -1878,6 +1758,7 @@ ggsave(
   device  =cairo_pdf,
   family  ="Arial")
 ```
+
 #### Summary table S5
 
 ```{r}
@@ -1928,7 +1809,9 @@ write.csv(genus_summary, file.path(paths$results_tables,paste0("heatmap_summary.
 
 
 
-### Negative Controls
+##7.  Negative Controls
+
+### Heatmap 
 
 ```{r}
 library(pheatmap)
@@ -1937,9 +1820,9 @@ library(pheatmap)
 # 1. Identify negative control samples
 # --------------------------------------------------
 
-control_meta <- metadata.decon %>%
-  filter(control_type != "Biological_sample") %>%
-  arrange(control_type)
+control_meta <- metadata.raw %>%
+  filter(SampleType != "Sample") %>%
+  arrange(SampleType)
 
 control_samples <- intersect(
   control_meta[[SAMPLE]],
@@ -2009,7 +1892,6 @@ annotation_col <- control_meta %>%
   arrange(match(.data[[SAMPLE]], control_samples)) %>%
   dplyr::select(
     all_of(SAMPLE),
-    control_type,
     FILTRATION
   ) %>%
   as.data.frame()
@@ -2075,31 +1957,31 @@ ggsave(
   filename=file.path(paths$results_figs,paste0("heatmap_controls.pdf")),
   plot    =heatmap_controls,
   width   =13,
-  height  =6,
+  height  =10,
   units   ="in",
   device  =cairo_pdf,
   family  ="Arial")
 
 ```
 
+
+#### Method contamination
+
 ```{r}
-# --------------------------------------------------
-# 1. Calculate total raw reads per extraction blank
-# --------------------------------------------------
+# ---------------------------------------------------------------
+# 1. Build control_totals — Marker from metadata, not OTU table
+# ---------------------------------------------------------------
 
 control_totals <- otutab.predecon %>%
   dplyr::select(
-    all_of(c(OTU_ID, control_samples))
+    all_of(c(OTU_ID, control_samples))          # OTU table columns only
   ) %>%
   summarise(
-    across(
-      all_of(control_samples),
-      ~ sum(.x, na.rm = TRUE)
-    )
+    across(all_of(control_samples), ~ sum(.x, na.rm = TRUE))
   ) %>%
   tidyr::pivot_longer(
-    cols = everything(),
-    names_to = SAMPLE,
+    cols      = everything(),
+    names_to  = SAMPLE,
     values_to = "total_reads"
   ) %>%
   left_join(
@@ -2108,7 +1990,8 @@ control_totals <- otutab.predecon %>%
         all_of(SAMPLE),
         FIELD_ID,
         control_type,
-        FILTRATION
+        FILTRATION,
+        Marker                                   # comes from metadata
       ),
     by = SAMPLE
   )
@@ -2117,44 +2000,100 @@ control_totals <- otutab.predecon %>%
 control_totals <- control_totals %>%
   filter(control_type == "Extraction_blank")
 
-# --------------------------------------------------
-# 2. Kruskal-Wallis test
-# --------------------------------------------------
+# ---------------------------------------------------------------
+# 2. Descriptive summary per filtration x marker
+#    (KW/Dunn is not appropriate at this n; describe instead)
+# ---------------------------------------------------------------
 
-kruskal.test(
-  total_reads ~ FILTRATION,
-  data = control_totals
+control_summary <- control_totals %>%
+  group_by(FILTRATION, Marker) %>%
+  summarise(
+    n_obs         = n(),
+    n_unique_ids  = n_distinct(Sample_ID),
+    n_with_reads  = sum(total_reads > 0),
+    median_reads  = median(total_reads),
+    iqr_reads     = IQR(total_reads),
+    max_reads     = max(total_reads),
+    .groups = "drop"
+  ) %>%
+  arrange(FILTRATION, Marker)
+
+print.data.frame(as.data.frame(control_summary), row.names = FALSE)
+
+write.csv(
+  control_summary,
+  file = file.path(paths$results_tables, "extraction_blank_summary_MiBird.csv"),
+  row.names = FALSE
 )
 
-# --------------------------------------------------
-# 3. Dunn's post-hoc test
-# --------------------------------------------------
+# ---------------------------------------------------------------
+# 3. Compute blank reads as a fraction of biological signal
+#    (per marker: blank reads / median biological reads)
+# ---------------------------------------------------------------
 
-library(FSA)
+# Median biological read count per marker
+bio_cols <- metadata$Sample_ID[metadata$Sample_ID %in% colnames(otutab.predecon)]
 
-dunn_results <- dunnTest(
-  total_reads ~ FILTRATION,
-  data = control_totals,
-  method = "bh"
+bio_reads_by_marker <- otutab.predecon %>%
+  dplyr::select(all_of(bio_cols)) %>%
+  colSums(na.rm = TRUE) %>%
+  data.frame(Sample_ID = names(.), bio_reads = .) %>%
+  left_join(metadata %>% dplyr::select(Sample_ID, Marker), by = "Sample_ID") %>%
+  group_by(Marker) %>%
+  summarise(
+    median_bio_reads = median(bio_reads, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+print.data.frame(as.data.frame(bio_reads_by_marker), row.names = FALSE)
+
+# Join bio baseline into control_totals and compute fraction
+control_totals <- control_totals %>%
+  left_join(bio_reads_by_marker, by = "Marker") %>%
+  mutate(
+    frac_of_bio = total_reads / median_bio_reads,
+    log_frac    = log10(frac_of_bio + 1e-6)
+  )
+
+# Summary of fractions per filtration x marker
+frac_summary <- control_totals %>%
+  group_by(FILTRATION, Marker) %>%
+  summarise(
+    n_obs         = n(),
+    median_frac   = round(median(frac_of_bio, na.rm = TRUE), 4),
+    max_frac      = round(max(frac_of_bio, na.rm = TRUE), 4),
+    .groups = "drop"
+  ) %>%
+  arrange(FILTRATION, Marker)
+
+print.data.frame(as.data.frame(frac_summary), row.names = FALSE)
+
+write.csv(
+  frac_summary,
+  file = file.path(paths$results_tables, "extraction_blank_fraction_of_bio.csv"),
+  row.names = FALSE
 )
 
-dunn_results$res
+# ---------------------------------------------------------------
+# 4. Plot — log scale handling zeros, faceted by marker
+# ---------------------------------------------------------------
 
-# --------------------------------------------------
-# 4. Plot raw read abundance
-# --------------------------------------------------
+# Add 1 so zeros appear at 1 rather than being dropped by log10
+control_totals <- control_totals %>%
+  mutate(total_reads_plot = total_reads + 1)
 
 contammethod <- ggplot(
   control_totals,
   aes(
-    x = FILTRATION,
-    y = total_reads,
+    x    = FILTRATION,
+    y    = total_reads_plot,
     fill = FILTRATION
   )
 ) +
   geom_violin(
     alpha = 0.5,
-    scale = "width"
+    scale = "width",
+    na.rm = TRUE
   ) +
   geom_boxplot(
     width = 0.2,
@@ -2164,21 +2103,21 @@ contammethod <- ggplot(
   geom_jitter(
     width = 0.2,
     alpha = 0.3,
-    size = 2
+    size  = 2
   ) +
   stat_summary(
-    fun = mean,
-    geom = "point",
+    fun   = mean,
+    geom  = "point",
     shape = 23,
-    size = 2,
-    fill = "white"
+    size  = 2,
+    fill  = "white"
   ) +
-  scale_fill_manual(
-    values = cols.filt
-  ) +
+  #facet_wrap(~ Marker) +
+  scale_fill_manual(values = cols.filt) +
+  scale_y_continuous(trans  = scales::pseudo_log_trans(sigma = 1), breaks = c(0, 1, 10, 100, 1000, 10000),labels = c("0", "1", "10", "100", "1,000", "10,000")) +
   labs(
     x = "",
-    y = "Total raw reads in extraction blanks"
+    y = "Vertebrate reads\nin extraction blanks"
   ) +
   My_Theme +
   theme(
@@ -2188,8 +2127,7 @@ contammethod <- ggplot(
       hjust = 1,
       vjust = 1
     )
-  ) +
-  scale_y_log10()
+  )
 
 contammethod
 
