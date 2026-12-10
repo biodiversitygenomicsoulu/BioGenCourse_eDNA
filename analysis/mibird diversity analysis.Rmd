@@ -82,7 +82,7 @@ apscale.info=otutab.raw[,c(1,258:ncol(otutab.raw))] # select taxonomic info and 
 #########################################################################
 
 #### READ IN METADATA FILE #############################################
-metadata=read_excel(file.path(paths$data_raw, "metadata.xlsx"))
+metadata=read_excel(file.path(paths$data_raw, "metadata_raw.xlsx"))
 metadata=subset(metadata, Run != "1")
 metadata=subset(metadata, SITE=="Station2" | SITE=="Station3")
 metadata=subset(metadata, SITE != "Control")
@@ -345,6 +345,60 @@ anosim.mod
 permanova.mod=adonis2(table.dist ~ TREATMENT, data = metatable.reps, permutations = numperm)
 permanova.mod 
 ```
+
+## 4. Replicate dispersion
+
+```{r}
+# --- 4.1 Beta dispersion within station × pipeline -----------------
+
+# Create a finer grouping factor that distinguishes station x pipeline
+metatable.reps <- metatable.reps %>%
+  mutate(
+    STATION_PIPELINE = paste(SITE, TREATMENT, sep = " | "),
+    STATION_PIPELINE = factor(STATION_PIPELINE)
+  )
+
+# Global dispersion test at the station x pipeline resolution
+disp_all <- betadisper(table.dist, group = metatable.reps$STATION_PIPELINE)
+anova(disp_all)                  # do station x pipeline groups differ in dispersion?
+permutest(disp_all, permutations = numperm)
+TukeyHSD(disp_all)               # which pairs differ
+
+# Per-station dispersion test (compares pipelines within each station)
+for (s in unique(metatable.reps$SITE)) {
+  idx <- metatable.reps$SITE == s
+  if (sum(idx) < 6) next
+  d_s <- as.dist(as.matrix(table.dist)[idx, idx])
+  g_s <- droplevels(factor(metatable.reps$TREATMENT[idx]))
+  bd_s <- betadisper(d_s, group = g_s)
+  cat("\n=== Station:", s, "===\n")
+  print(anova(bd_s))
+  print(TukeyHSD(bd_s))
+}
+
+# Visualise: distance-to-centroid per replicate, faceted by station
+disp_df <- data.frame(
+  Sample_ID   = names(disp_all$distances),
+  distance    = disp_all$distances,
+  STATION_PIPELINE = metatable.reps$STATION_PIPELINE[match(names(disp_all$distances), metatable.reps$Sample_ID)],
+  SITE        = metatable.reps$SITE[match(names(disp_all$distances), metatable.reps$Sample_ID)],
+  TREATMENT   = metatable.reps$TREATMENT[match(names(disp_all$distances), metatable.reps$Sample_ID)]
+)
+
+disp_plot <- ggplot(disp_df, aes(x = TREATMENT, y = distance, fill = TREATMENT)) +
+  geom_boxplot(width = 0.5, outlier.shape = NA, alpha = 0.7) +
+  geom_jitter(width = 0.15, alpha = 0.5, size = 1.5) +
+  facet_wrap(~ SITE) +
+  scale_fill_manual(values = cols.method) +
+  labs(x = NULL, y = "Distance to group centroid\n(Bray-Curtis)") +
+  My_Theme +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1))
+
+disp_plot
+
+```
+
 
 ## 6. Indicator taxa
 This code aggregates OTUs by a higher taxonomic rank (e.g., genus or family), then runs indicator species analysis (IndVal) to identify which taxa are significantly associated with specific groups (e.g., sites or treatments). It filters significant indicators (adjusted p < 0.15), then creates a faceted time-series plot showing how the abundance of each indicator taxon changes over time, with separate panels for each group and each indicator taxon, using violin-boxplots and a dashed line connecting medians.

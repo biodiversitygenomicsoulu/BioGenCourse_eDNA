@@ -82,7 +82,7 @@ apscale.info=otutab.raw[,c(1,258:ncol(otutab.raw))] # select taxonomic info and 
 #########################################################################
 
 #### READ IN METADATA FILE #############################################
-metadata=read_excel(file.path(paths$data_raw, "metadata.xlsx"))
+metadata=read_excel(file.path(paths$data_raw, "metadata_raw.xlsx"))
 metadata=subset(metadata, Run != "1")
 metadata=subset(metadata, SITE=="Station2" | SITE=="Station3")
 metadata=subset(metadata, SITE != "Control")
