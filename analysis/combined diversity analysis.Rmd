@@ -1989,16 +1989,14 @@ control_totals <- otutab.predecon %>%
       dplyr::select(
         all_of(SAMPLE),
         FIELD_ID,
-        control_type,
+        SampleType,
         FILTRATION,
         Marker                                   # comes from metadata
       ),
     by = SAMPLE
   )
-
-# Retain extraction blanks only
 control_totals <- control_totals %>%
-  filter(control_type == "Extraction_blank")
+  filter(SampleType != "Sample")
 
 # ---------------------------------------------------------------
 # 2. Descriptive summary per filtration x marker
