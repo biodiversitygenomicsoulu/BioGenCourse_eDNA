@@ -24,6 +24,17 @@ library(microDecon)
 library(purrr)
 library(tibble)
 library(readxl)
+library(scales)
+library(ggrepel)
+library(glmmTMB)
+library(emmeans)
+library(multcomp)
+library(FSA)
+library(rcompanion)
+library(multcompView)
+library(lme4)
+library(lmerTest)
+library(car)
 
 My_Theme = theme_set(theme_bw()+theme(
   panel.grid.minor = element_blank(),
@@ -58,6 +69,12 @@ paths=list(
 walk(paths, dir.create, showWarnings = FALSE, recursive = TRUE)
 
 cols.method=c("#031d44", "#1a659e", "#d5896f", "#dab785", "#70a288", "snow3", "black")
+cols.filt <- c(
+  "Coffee" = "#1a659e",
+  "Passive" = "#dab785",
+  "PCRnegative" = "snow3",
+  "Sylphium" = "#70a288"
+)
 
 #### RUN SETTINGS #######################################################
 num.blanks=27 # how many columns of blanks/negative control samples?
@@ -82,12 +99,33 @@ apscale.info=otutab.raw[,c(1,258:ncol(otutab.raw))] # select taxonomic info and 
 #########################################################################
 
 #### READ IN METADATA FILE #############################################
-metadata=read_excel(file.path(paths$data_raw, "metadata.xlsx"))
-metadata=subset(metadata, Run != "1")
-metadata=subset(metadata, SITE=="Station2" | SITE=="Station3")
-metadata=subset(metadata, SITE != "Control")
-#metadata=subset(metadata, SAMPLE != "Teleo2_run4_barcode65" | SAMPLE != "Teleo2_run4_barcode68" | SAMPLE != "Teleo2_run2_barcode81") # failed samples?
-metadata$QUBIT <- as.numeric(gsub(",", ".", trimws(metadata$QUBIT)))
+metadata.raw=read_excel(file.path(paths$data_raw, "metadata_raw.xlsx"))
+
+# Metadata for decontamination (retain negative controls)
+metadata.decon=metadata.raw %>%
+  filter(Run != "1")
+
+# Identify negative controls
+metadata.decon=metadata.decon %>%
+  mutate(
+    control_type=case_when(
+      grepl("^EB_", .data[[SAMPLE]]) ~ "Extraction_blank",
+      grepl("^PB_", .data[[SAMPLE]]) ~ "PCR_negative",
+      TRUE ~ "Biological_sample"
+    ),
+    is.neg=control_type %in% c(
+      "Extraction_blank",
+      "PCR_negative"
+    )
+  )
+
+# Metadata for downstream ecological analyses (biological samples only)
+metadata=metadata.raw %>%
+  filter(
+    Run != "1",
+    SITE %in% c("Station2", "Station3"))
+
+metadata$QUBIT=as.numeric(gsub(",", ".", trimws(metadata$QUBIT)))
 #######################################################################
 ```
 
@@ -112,6 +150,213 @@ decontaminated.table.metadata=merge(decontaminated.table, apscale.info, by=OTU_I
 
 write.csv(decontaminated.table.metadata, file=file.path(paths$data_processed, "decontaminated_data.csv"), row.names = F) ## save to PC
 ```
+
+
+
+#### Raw sample contamination
+
+```{r}
+
+#### RAW CONTAMINATION ASSESSMENT ######################################
+sample.cols <- setdiff(colnames(otutab.predecon), OTU_ID)
+# 1. Taxonomic lookup
+taxonomy_lookup <- apscale.info %>%
+  transmute(
+    OTU_key = as.character(.data[[OTU_ID]]),
+    Genus = as.character(Genus)
+  ) %>%
+  distinct()
+
+# 2. Convert RAW OTU table to long format
+raw.distribution <- otutab.predecon %>%
+  dplyr::select(all_of(c(OTU_ID, sample.cols))) %>%
+  pivot_longer(
+    cols = -all_of(OTU_ID),
+    names_to = "Sample_ID",
+    values_to = "Reads"
+  ) %>%
+  mutate(
+    OTU_key = as.character(.data[[OTU_ID]])
+  ) %>%
+  left_join(taxonomy_lookup, by = "OTU_key") %>%
+  left_join(
+    metadata.decon %>%
+      dplyr::select(
+        all_of(SAMPLE),
+        control_type
+      ),
+    by = setNames(SAMPLE, "Sample_ID")
+  )
+
+# 3. Retain classified genera
+raw.genus <- raw.distribution %>%
+  filter(
+    !is.na(Genus),
+    Genus != ""
+  )
+
+# 4. Aggregate reads by genus within each sample
+genus.sample <- raw.genus %>%
+  group_by(Genus, Sample_ID, control_type) %>%
+  summarise(
+    Genus_reads = sum(Reads, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# 5. Calculate detection frequency and mean reads
+genus.frequency <- genus.sample %>%
+  group_by(Genus, control_type) %>%
+  summarise(
+    n_samples = n(),
+    Samples_detected = sum(Genus_reads > 0),
+    Detection_frequency = Samples_detected / n_samples,
+
+    Mean_reads_positive = ifelse(
+      sum(Genus_reads > 0) > 0,
+      mean(Genus_reads[Genus_reads > 0]),
+      0
+    ),
+    .groups = "drop"
+  )
+
+# 6. Reshape for plotting
+genus.wide <- genus.frequency %>%
+  dplyr::select(
+    Genus,
+    control_type,
+    n_samples,
+    Detection_frequency,
+    Mean_reads_positive
+  ) %>%
+  pivot_wider(
+    names_from = control_type,
+    values_from = c(
+      n_samples,
+      Detection_frequency,
+      Mean_reads_positive
+    ),
+    values_fill = 0
+  )
+
+# 7. Prepare separate control comparisons
+plot.long <- bind_rows(
+
+  genus.wide %>%
+    transmute(
+      Genus,
+      Control_type = "Extraction blanks",
+      Control_frequency = Detection_frequency_Extraction_blank,
+      Control_mean_reads = Mean_reads_positive_Extraction_blank,
+      Biological_frequency = Detection_frequency_Biological_sample
+    ),
+
+  genus.wide %>%
+    transmute(
+      Genus,
+      Control_type = "PCR negatives",
+      Control_frequency = Detection_frequency_PCR_negative,
+      Control_mean_reads = Mean_reads_positive_PCR_negative,
+      Biological_frequency = Detection_frequency_Biological_sample
+    )
+
+) %>%
+  mutate(
+    Control_excess = Control_frequency - Biological_frequency
+  )
+
+# 8. Identify top 3 genera in each control type
+labels <- plot.long %>%
+  group_by(Control_type) %>%
+  slice_max(
+    order_by = Control_frequency,
+    n = 5,
+    with_ties = TRUE
+  ) %>%
+  ungroup()
+
+# 9. Plot detection frequencies
+controlcontamplot <- ggplot(
+  plot.long,
+  aes(
+    x = Control_frequency,
+    y = Biological_frequency
+  )
+) +
+
+  geom_abline(
+    slope = 1,
+    intercept = 0,
+    linetype = "dashed",
+    color = "grey50"
+  ) +
+
+  geom_point(
+    aes(size = log10(Control_mean_reads + 1)),
+    alpha = 0.5
+  ) +
+
+  geom_text_repel(
+    data = labels,
+    aes(label = Genus),
+    size = 3,
+    max.overlaps = Inf,
+    box.padding = 0.5,
+    point.padding = 0.3
+  ) +
+
+  facet_wrap(~Control_type) +
+
+  scale_x_continuous(
+    limits = c(0, 1),
+    breaks = seq(0, 1, 0.2)
+  ) +
+
+  scale_y_continuous(
+    limits = c(0, 1),
+    breaks = seq(0, 1, 0.2)
+  ) +
+
+  scale_size_continuous(
+    name = "Mean reads\nin controls\n(log10 + 1)"
+  ) +
+
+  labs(
+    x = "Detection frequency in negative controls",
+    y = "Detection frequency in biological samples"
+  ) +
+
+  My_Theme
+
+controlcontamplot
+
+ggsave(
+  filename=file.path(paths$results_figs,paste0("sample_contamination.pdf")),
+  plot    =controlcontamplot,
+  width   =6,
+  height  =4,
+  units   ="in",
+  device  =cairo_pdf,
+  family  ="Arial"
+)
+
+
+
+# 11. Export top 3 genera
+top.contaminants <- labels %>%
+  transmute(
+    Genus,
+    Control_type,
+    Control_frequency,
+    Biological_frequency,
+    Control_excess,
+    Control_mean_reads
+  ) %>%
+  arrange(Control_type, desc(Control_frequency))
+
+top.contaminants
+
+```
+
 
 
 ### Data cleaning and prepping
@@ -258,23 +503,31 @@ data_long <- data_long %>%
 
 data_long=merge(data_long, metadata, by=SAMPLE)
 data_long=merge(data_long, apscale.info, by=OTU_ID)
+write.csv(data_long, file=file.path(paths$data_processed, "data_long_combined.csv"), row.names = F)
 ```
 
 ## 2. Treatment Summaries
 
-### Total DNA Concentration
+### A. Total DNA Concentration
 
-#### Plot
+#### Panel A
 
 ```{r}
 # Create a distinct sample-level dataset for QUBIT values
-qubit_by_sample <- data_long %>%
-  distinct(!!sym(SAMPLE), .keep_all = TRUE) 
+qubit_by_sample <- metadata %>%
+  filter(
+    SampleType == "Sample",
+    Run %in% c(2, 4),
+    SITE %in% c("Station2", "Station3")
+  ) %>%
+  mutate(
+    QUBIT    = as.numeric(trimws(as.character(QUBIT))),
+    suffix   = str_sub(Unique_SAMPLE_ID, -1),
+    PAIR_ID  = str_sub(Unique_SAMPLE_ID, 1, -2)
+  )
 
 # OR, if you want to be more explicit:
-qubit_by_sample <- data_long %>%
-  dplyr::select(SAMPLE, Run, TREATMENT, FILTRATION, EXTRACTION, QUBIT, SITE) %>%
-  distinct()
+#qubit_by_sample <- data_long %>% dplyr::select(SAMPLE, Run, TREATMENT, FILTRATION, EXTRACTION, QUBIT, SITE) %>% distinct()
 
 qubit_by_sample %>% 
   group_by(Run) %>% 
@@ -305,7 +558,7 @@ qubit_by_sample %>%
   ) %>% 
   arrange(desc(total_qubit))
 
-# Sum QUBIT across treatments and runs (corrected)
+# Sum QUBIT across treatments and runs 
 qubit_by_sample %>%
   group_by(TREATMENT, Run) %>%
   summarise(total_qubit = sum(QUBIT, na.rm = TRUE)) %>%
@@ -331,7 +584,7 @@ meanqubitplot=ggplot(qubit_by_sample, aes(x = TREATMENT, y = QUBIT, fill = TREAT
   geom_jitter(width = 0.2, alpha = 0.3, size = 0.8) +
   stat_summary(fun = mean, geom = "point", shape = 23, size = 2, fill = "white") +
   labs(x = "",
-    y = "DNA Concentration (ng/μL)"
+    y = "DNA Concentration\n(ng/μL)"
   ) +
   My_Theme +
   theme(legend.position = "none", 
@@ -340,49 +593,100 @@ meanqubitplot=ggplot(qubit_by_sample, aes(x = TREATMENT, y = QUBIT, fill = TREAT
   scale_y_log10(
     breaks = c(0.01, 0.1, 1, 10, 100, 1000),
     labels = scales::label_number(accuracy = 0.01)
-  ) 
+  ) + theme(axis.text.x = element_blank())
 
 meanqubitplot
 ```
 
-#### Model
+#### Pairing samples
 
 ```{r}
-library(dplyr)
-library(FSA)
-library(rcompanion)
-library(multcompView)
+qubit_by_meta <- metadata %>%
+  filter(
+    SampleType == "Sample",
+    Run %in% c(2, 4),
+    SITE %in% c("Station2", "Station3")
+  ) %>%
+  mutate(
+    suffix  = str_sub(Unique_SAMPLE_ID, -1),
+    PAIR_ID = str_sub(Unique_SAMPLE_ID, 1, -2)
+  )
 
-kruskal_qubit <- kruskal.test(QUBIT ~ TREATMENT, data = qubit_by_sample)
-print(kruskal_qubit)
-
-dunn_qubit <- dunnTest(QUBIT ~ TREATMENT, 
-                         data = qubit_by_sample, 
-                         method = "bh")
-print(dunn_qubit)
-
-# Create compact letter display
-treatments <- unique(qubit_by_sample$TREATMENT)
-p_matrix <- matrix(1, nrow = length(treatments), ncol = length(treatments),
-                   dimnames = list(treatments, treatments))
-
-for (i in 1:nrow(dunn_qubit$res)) {
-  comp <- strsplit(dunn_qubit$res$Comparison[i], " - ")[[1]]
-  p_val <- dunn_qubit$res$P.adj[i]
-  p_matrix[comp[1], comp[2]] <- p_val
-  p_matrix[comp[2], comp[1]] <- p_val
-}
-diag(p_matrix) <- 1
-
-library(multcompView)
-cld <- multcompLetters(p_matrix, threshold = 0.05)
-letters_df <- data.frame(
-  TREATMENT = names(cld$Letters),
-  letters = cld$Letters
-)
-print(letters_df)
+qubit_by_meta %>%
+  count(FILTRATION, EXTRACTION, suffix) %>%
+  as.data.frame() %>%
+  print(row.names = FALSE)
 ```
 
+#### Model A
+
+```{r}
+qubit_model_data <- qubit_by_sample %>%
+  mutate(
+    QUBIT = as.numeric(trimws(as.character(QUBIT))),
+    TREATMENT = factor(
+      TREATMENT,
+      levels = c(
+        "Coffee-Column",
+        "Coffee-QuickExtract",
+        "Passive-Column",
+        "Passive-QuickExtract",
+        "Sylphium-Sylphium"
+      )
+    ),
+    PAIR_ID = factor(sub("[AB]$", "", Unique_SAMPLE_ID))
+  ) %>%
+  filter(!is.na(QUBIT), QUBIT > 0) %>%
+  mutate(logQUBIT = log10(QUBIT))
+
+# Linear mixed-effects model
+m_qubit <- lmer(
+  logQUBIT ~ TREATMENT + (1 | PAIR_ID),
+  data = qubit_model_data
+)
+
+# Overall treatment effect
+m_qubit_null <- lmer(
+  logQUBIT ~ 1 + (1 | PAIR_ID),
+  data = qubit_model_data
+)
+
+anova(m_qubit_null, m_qubit)
+car::Anova(m_qubit, type = "II")
+
+# Estimated marginal means
+emm_qubit <- emmeans(m_qubit, ~ TREATMENT)
+
+# Back-transformed geometric means and confidence intervals
+qubit_results <- as.data.frame(summary(emm_qubit)) %>%
+  mutate(
+    geometric_mean = 10^emmean,
+    lower = 10^lower.CL,
+    upper = 10^upper.CL
+  )
+
+qubit_results
+
+# Tukey-adjusted pairwise comparisons
+pairs(emm_qubit, adjust = "tukey")
+
+# Compact letter display
+multcomp::cld(
+  emm_qubit,
+  Letters = letters,
+  adjust = "tukey"
+)
+
+qubit_pairwise <- as.data.frame(
+  pairs(emm_qubit, adjust = "tukey")
+) %>%
+  mutate(
+    response = "DNA concentration",
+    estimate_scale = "log10 difference"
+  )
+
+qubit_pairwise
+```
 
 ### Read abundance
 
@@ -453,241 +757,522 @@ meanreadabund=ggplot(data_long, aes(x = TREATMENT, y = abundance, fill = TREATME
   scale_y_log10(
     breaks = c(0.01, 0.1, 1, 10, 100, 1000, 10000),
     labels = scales::label_number(accuracy = 1)
-  )
+  ) + theme(axis.text.x = element_blank())
 
 meanreadabund
 ```
 
+### B. Surviving reads
 
-#### Model
-
-```{r}
-# Alternative method using multcomp
-library(multcomp)
-data_long$TREATMENT <- as.factor(data_long$TREATMENT)
-
-# Fit the model
-nb_model <- glm.nb(abundance ~ TREATMENT, data = data_long)
-
-# Create contrast matrix for all pairwise comparisons
-tukey_contrasts <- glht(nb_model, linfct = mcp(TREATMENT = "Tukey"))
-
-# Get compact letter display
-cld_result <- cld(tukey_contrasts, level = 0.05)
-print(cld_result)
-
-# Extract letters as data frame
-letters_df_multcomp <- data.frame(
-  TREATMENT = names(cld_result$mcletters$Letters),
-  letters = cld_result$mcletters$Letters
-)
-print(letters_df_multcomp)
-
-
-# Get pairwise comparisons
-tukey_result <- glht(nb_model, linfct = mcp(TREATMENT = "Tukey"))
-
-# Get summary as a data frame
-tukey_summary <- summary(tukey_result)
-tukey_table <- data.frame(
-  Comparison = names(tukey_summary$test$coefficients),
-  Z = tukey_summary$test$coefficients,
-  P.unadj = tukey_summary$test$pvalues
-)
-
-# Adjust p-values (if you want Bonferroni, like in your example)
-tukey_table$P.adj <- p.adjust(tukey_table$P.unadj, method = "bonferroni")
-
-# Reorder to match alphabetical comparison format
-print(tukey_table)
-
-# Get compact letter display
-cld_result <- cld(tukey_result, level = 0.05)
-letters_df <- data.frame(
-  TREATMENT = names(cld_result$mcletters$Letters),
-  letters = cld_result$mcletters$Letters
-)
-print(letters_df)
-```
-
-
-### Contamination
-
-#### ASVs
+#### Panel B
 
 ```{r}
-removed.reads.data=reads.removed
-
-# Get sample column names
-sample_cols <- names(removed.reads.data)[17:ncol(removed.reads.data)] 
-
-# Reshape to long format
-removed_long <- removed.reads.data %>%
-  # Keep OTU_ID and taxonomic info for reference (optional)
-  dplyr::select(OTU_ID, Kingdom, Phylum, Class, Order, Family, Genus, Species, all_of(sample_cols)) %>%
-  # Pivot to long format
-  pivot_longer(
-    cols = all_of(sample_cols),
-    names_to = SAMPLE,
-    values_to = "count"
+samples_keep <- metadata.raw %>%
+  filter(
+    Run %in% c(2, 4),
+    SITE %in% c("Station2", "Station3"),
+    SampleType == "Sample"
   ) %>%
-  # Filter out NA and zero counts (ASVs not present)
-  filter(!is.na(count) & count > 0)
-
-# Extract sample-treatment mapping from your existing data_long
-sample_treatment_map <- data_long %>%
-  dplyr::select(Sample_ID, TREATMENT,SITE) %>%
-  distinct()
-
-# Join with removed_long
-removed_long <- removed_long %>%
-  left_join(sample_treatment_map, by = SAMPLE)
-
-removed_long=removed_long%>%
-  drop_na(TREATMENT)
-
-# Count ASVs per sample (richness)
-asv_richness <- removed_long %>%
-  group_by(Sample_ID, TREATMENT) %>%
-  summarise(
-    n_ASVs = n_distinct(OTU_ID),  # Number of unique ASVs present
-    total_reads = sum(count),      # Optional: total contaminant reads
-    .groups = 'drop'
+  dplyr::select(
+    Sample_ID,
+    Unique_SAMPLE_ID,
+    Marker,
+    Run,
+    FILTRATION,
+    EXTRACTION,
+    TREATMENT,
+    SITE,
+    QUBIT
   )
 
-# View
-head(asv_richness)
+stopifnot(!anyDuplicated(samples_keep$Sample_ID))
 
-# Boxplot by treatment
-ggplot(asv_richness, aes(x = TREATMENT, y = n_ASVs, fill = TREATMENT)) +
+
+# ---------------------------------------------------------------
+# 2. Sum reads per sample at each processing stage
+# ---------------------------------------------------------------
+
+sum_reads <- function(mat, stage_name, otu_col = "OTU_ID") {
+
+  mat <- as.data.frame(mat)
+
+  sample_cols <- setdiff(colnames(mat), otu_col)
+
+  m <- mat[, sample_cols, drop = FALSE]
+
+  m[] <- lapply(
+    m,
+    function(x) as.numeric(trimws(as.character(x)))
+  )
+
+  data.frame(
+    Sample_ID = colnames(m),
+    reads = colSums(m, na.rm = TRUE),
+    stage = stage_name,
+    stringsAsFactors = FALSE
+  )
+}
+
+reads_by_stage <- bind_rows(
+  sum_reads(otutab.raw[, 1:257, drop = FALSE], "raw"),
+  sum_reads(decontaminated.table, "postdecon"),
+  sum_reads(table.reads, "final")
+)
+
+
+# ---------------------------------------------------------------
+# 3. Combine processing stages
+# ---------------------------------------------------------------
+
+reads_wide <- reads_by_stage %>%
+  pivot_wider(
+    names_from = stage,
+    values_from = reads,
+    values_fill = 0
+  ) %>%
+  inner_join(samples_keep, by = "Sample_ID") %>%
+  mutate(
+    across(
+      c(raw, postdecon, final),
+      ~ replace_na(., 0)
+    )
+  )
+
+
+# ---------------------------------------------------------------
+# 4. Check read-count consistency
+# ---------------------------------------------------------------
+
+# These checks assume each processing stage is a subset
+# of the preceding stage.
+
+if (any(reads_wide$postdecon > reads_wide$raw)) {
+  warning("Some post-decontamination counts exceed raw counts.")
+}
+
+if (any(reads_wide$final > reads_wide$postdecon)) {
+  warning("Some final counts exceed post-decontamination counts.")
+}
+
+
+# ---------------------------------------------------------------
+# 5. Calculate read retention
+# ---------------------------------------------------------------
+
+reads_wide <- reads_wide %>%
+  mutate(
+    status = case_when(
+      raw == 0 ~ "no_raw_reads",
+      postdecon == 0 ~ "zero_after_decontamination",
+      final == 0 ~ "zero_after_taxon_filter",
+      TRUE ~ "retained"
+    ),
+
+    proportion_retained = if_else(
+      raw > 0,
+      final / raw,
+      NA_real_
+    )
+  )
+
+# ---------------------------------------------------------------
+# 7. Plot
+# ---------------------------------------------------------------
+
+plot_df <- reads_wide %>%
+  filter(!is.na(proportion_retained))
+
+pctsurvplot <- ggplot(
+  plot_df,
+  aes(
+    x = TREATMENT,
+    y = proportion_retained,
+    fill = TREATMENT
+  )
+) +
   geom_violin(alpha = 0.5, scale = "width") +
   geom_boxplot(width = 0.2, alpha = 0.7) +
   geom_jitter(width = 0.2, alpha = 0.3, size = 0.8) +
-  stat_summary(fun = mean, geom = "point", shape = 23, size = 2, fill = "white") +
+  stat_summary(
+    fun = mean,
+    geom = "point",
+    shape = 23,
+    size = 2,
+    fill = "white"
+  ) +
   labs(
     x = "",
-    y = "Contnaminant ASVs"
+    y = "Reads retained\npost-processing"
   ) +
   My_Theme +
-  theme(legend.position = "none", 
-        axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1)) +
-  scale_fill_manual(values = cols.method)
+  theme(
+    legend.position = "none",
+    axis.text.x = element_blank()
+  ) +
+  scale_fill_manual(values = cols.method) +
+  scale_y_continuous(
+    limits = c(0, 1),
+    breaks = seq(0, 1, 0.2)
+  )
 
-# Summary statistics by treatment
-asv_richness %>%
-  group_by(TREATMENT) %>%
+pctsurvplot
+```
+
+#### Supplementary table
+
+```{r}
+# ---------------------------------------------------------------
+# 6. Supplementary table
+# ---------------------------------------------------------------
+
+supp_table <- reads_wide %>%
+  transmute(
+    Unique_SAMPLE_ID,
+    TREATMENT,
+    Marker,
+    raw_reads = raw,
+    postdecon_reads = postdecon,
+    final_reads = final,
+    proportion_retained = round(proportion_retained, 4),
+    status
+  ) %>%
+  arrange(TREATMENT, Marker, Unique_SAMPLE_ID)
+
+write.csv(
+  supp_table,
+  file = file.path(
+    paths$results_tables,
+    "read_count_table.csv"
+  ),
+  row.names = FALSE
+)
+```
+
+#### Model B
+
+```{r}
+# ---------------------------------------------------------------
+# 8. Beta-binomial GLMM
+# ---------------------------------------------------------------
+
+surv_model_data <- reads_wide %>%
+  filter(raw > 0) %>%
+  mutate(
+    surviving_reads = final,
+    lost_reads = raw - final,
+
+    TREATMENT = factor(
+      TREATMENT,
+      levels = c(
+        "Coffee-Column",
+        "Coffee-QuickExtract",
+        "Passive-Column",
+        "Passive-QuickExtract",
+        "Sylphium-Sylphium"
+      )
+    ),
+
+    PAIR_ID = factor(
+      sub("[AB]$", "", Unique_SAMPLE_ID)
+    )
+  )
+
+# Beta-binomial generalized linear mixed model
+m_surv <- glmmTMB(
+  cbind(surviving_reads, lost_reads) ~
+    TREATMENT + (1 | PAIR_ID),
+  family = betabinomial(link = "logit"),
+  data = surv_model_data
+)
+
+# Overall treatment effect: likelihood-ratio test
+m_surv_null <- glmmTMB(
+  cbind(surviving_reads, lost_reads) ~
+    1 + (1 | PAIR_ID),
+  family = betabinomial(link = "logit"),
+  data = surv_model_data
+)
+
+anova(m_surv_null, m_surv)
+
+# Wald test
+car::Anova(m_surv, type = "II")
+
+# Estimated marginal means
+emm_surv <- emmeans(
+  m_surv,
+  ~ TREATMENT,
+  type = "response"
+)
+
+# Pairwise comparisons
+pairs(emm_surv, adjust = "tukey")
+
+# Compact letter display
+multcomp::cld(
+  emm_surv,
+  Letters = letters,
+  adjust = "tukey"
+)
+
+surv_pairwise <- as.data.frame(
+  pairs(emm_surv, adjust = "tukey")
+) %>%
+  mutate(
+    response = "Read retention",
+    estimate_scale = "Odds ratio"
+  )
+
+surv_pairwise
+```
+
+
+### C. ASV recovery
+
+#### Panel C
+
+```{r}
+total_long <- community.table %>%
+  as.data.frame() %>%
+  tibble::rownames_to_column(var = "OTU_ID") %>%
+  pivot_longer(
+    cols = -OTU_ID,
+    names_to = "Sample_ID",
+    values_to = "count"
+  ) %>%
+  mutate(
+    count = as.numeric(as.character(count))
+  ) %>%
+  filter(
+    !is.na(count),
+    count > 0
+  )
+
+
+# ---------------------------------------------------------------
+# 2. Attach sample metadata
+# ---------------------------------------------------------------
+
+total_long <- total_long %>%
+  inner_join(
+    samples_keep %>%
+      dplyr::select(
+        Sample_ID,
+        Unique_SAMPLE_ID,
+        TREATMENT,
+        FILTRATION,
+        EXTRACTION,
+        SITE,
+        Marker
+      ),
+    by = "Sample_ID"
+  )
+
+
+# ---------------------------------------------------------------
+# 3. Calculate ASV richness per sample
+# ---------------------------------------------------------------
+
+total_asv_richness <- total_long %>%
+  group_by(
+    Sample_ID,
+    Unique_SAMPLE_ID,
+    TREATMENT,
+    FILTRATION,
+    EXTRACTION,
+    Marker
+  ) %>%
+  summarise(
+    n_ASVs = n_distinct(OTU_ID),
+    total_reads = sum(count),
+    .groups = "drop"
+  )
+
+
+# Include samples with zero detected ASVs
+total_asv_richness <- samples_keep %>%
+  dplyr::select(
+    Sample_ID,
+    Unique_SAMPLE_ID,
+    TREATMENT,
+    FILTRATION,
+    EXTRACTION,
+    Marker
+  ) %>%
+  left_join(
+    total_asv_richness,
+    by = c(
+      "Sample_ID",
+      "Unique_SAMPLE_ID",
+      "TREATMENT",
+      "FILTRATION",
+      "EXTRACTION",
+      "Marker"
+    )
+  ) %>%
+  mutate(
+    n_ASVs = replace_na(n_ASVs, 0),
+    total_reads = replace_na(total_reads, 0)
+  )
+
+
+# ---------------------------------------------------------------
+# 4. Summary statistics
+# ---------------------------------------------------------------
+
+total_asv_richness %>%
+  group_by(TREATMENT, Marker) %>%
   summarise(
     n_samples = n(),
     mean_ASVs = round(mean(n_ASVs), 1),
     sd_ASVs = round(sd(n_ASVs), 1),
     median_ASVs = median(n_ASVs),
     min_ASVs = min(n_ASVs),
-    max_ASVs = max(n_ASVs)
-  )
-```
-
-#### Reads
-
-```{r}
-# 1. Calculate total contaminant reads per sample
-contaminant_reads <- removed_long %>%
-  dplyr::group_by(Sample_ID, TREATMENT) %>%
-  summarise(
-    total_contaminant_reads = sum(count, na.rm = TRUE),
-    n_contaminant_ASVs = n_distinct(OTU_ID),
-    .groups = 'drop'
+    max_ASVs = max(n_ASVs),
+    .groups = "drop"
   )
 
-# View the data
-head(contaminant_reads)
 
-# 2. Summary statistics by treatment
-contaminant_reads %>%
-  group_by(TREATMENT) %>%
-  summarise(
-    n_samples = n(),
-    mean_reads = round(mean(total_contaminant_reads), 1),
-    sd_reads = round(sd(total_contaminant_reads), 1),
-    median_reads = median(total_contaminant_reads),
-    min_reads = min(total_contaminant_reads),
-    max_reads = max(total_contaminant_reads),
-    mean_ASVs = round(mean(n_contaminant_ASVs), 1),
-    median_ASVs = median(n_contaminant_ASVs)
+# ---------------------------------------------------------------
+# 5. Plot
+# ---------------------------------------------------------------
+
+totalasvplot <- ggplot(
+  total_asv_richness,
+  aes(
+    x = TREATMENT,
+    y = n_ASVs,
+    fill = TREATMENT
   )
-
-readsremoved=ggplot(contaminant_reads, aes(x = TREATMENT, y = total_contaminant_reads, fill = TREATMENT)) +
+) +
   geom_violin(alpha = 0.5, scale = "width") +
   geom_boxplot(width = 0.2, alpha = 0.7) +
   geom_jitter(width = 0.2, alpha = 0.3, size = 0.8) +
-  stat_summary(fun = mean, geom = "point", shape = 23, size = 2, fill = "white") +
-  scale_y_log10(
-    breaks = c(1, 10, 100, 1000, 10000),
-    labels = scales::label_number(accuracy = 1)
+  stat_summary(
+    fun = mean,
+    geom = "point",
+    shape = 23,
+    size = 2,
+    fill = "white"
   ) +
   labs(
     x = "",
-    y = "Reads Removed"
+    y = "Observed ASVs"
   ) +
   My_Theme +
-  theme(legend.position = "none", 
-        axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1)) +
+  theme(
+    legend.position = "none",
+    axis.text.x = element_blank()
+  ) +
   scale_fill_manual(values = cols.method)
 
-readsremoved
+totalasvplot
 ```
 
-#### Model
+#### Model C
 
 ```{r}
-library(glmmTMB)
-contamload.mod=glmmTMB(count ~ TREATMENT + (1|SITE),
-        family=nbinom2,
-        data=removed_long)
-contamload.mod
-summary(contamload.mod)
+asv_model_data <- total_asv_richness %>%
+  mutate(
+    TREATMENT = factor(
+      TREATMENT,
+      levels = c(
+        "Coffee-Column",
+        "Coffee-QuickExtract",
+        "Passive-Column",
+        "Passive-QuickExtract",
+        "Sylphium-Sylphium"
+      )
+    ),
 
-# Install if needed
-# install.packages("emmeans")
+    PAIR_ID = factor(
+      sub("[AB]$", "", Unique_SAMPLE_ID)
+    )
+  )
 
-library(emmeans)
 
-# Get estimated marginal means for treatments
-emm <- emmeans(contamload.mod, ~ TREATMENT)
+# ---------------------------------------------------------------
+# 7. Negative binomial GLMM
+# ---------------------------------------------------------------
 
-# Get pairwise comparisons with CLD
-cld_results <- cld(emm, 
-                   Letters = letters,        # Use lowercase letters
-                   adjust = "tukey",         # Multiple comparison adjustment
-                   alpha = 0.05)             # Significance level
+m_asv <- glmmTMB(
+  n_ASVs ~ TREATMENT + Marker + (1 | PAIR_ID),
+  family = nbinom2(link = "log"),
+  data = asv_model_data
+)
 
-# View results
-print(cld_results)
+# Overall treatment effect: likelihood-ratio test
+m_asv_null <- glmmTMB(
+  n_ASVs ~ Marker + (1 | PAIR_ID),
+  family = nbinom2(link = "log"),
+  data = asv_model_data
+)
+anova(m_asv_null, m_asv)
 
-# Alternative with more options
-cld(emm, 
-    Letters = letters,
-    adjust = "tukey",
-    alpha = 0.05,
-    reversed = TRUE,        # Reverse letter order if desired
-    sort = TRUE)            # Sort by estimate
+# Wald test
+car::Anova(m_asv, type = "II")
+
+
+# ---------------------------------------------------------------
+# 8. Pairwise comparisons
+# ---------------------------------------------------------------
+
+emm_asv <- emmeans(
+  m_asv,
+  ~ TREATMENT,
+  type = "response"
+)
+
+pairs(emm_asv, adjust = "tukey")
+
+# Compact letter display
+multcomp::cld(
+  emm_asv,
+  Letters = letters,
+  adjust = "tukey"
+)
+
+asv_pairwise <- as.data.frame(
+  pairs(emm_asv, adjust = "tukey")
+) %>%
+  mutate(
+    response = "ASV richness",
+    estimate_scale = "Rate ratio"
+  )
+
+asv_pairwise
 ```
+
 
 ### Plotted together
 
 ```{r}
-dnaabundplot=ggarrange(meanqubitplot, meanreadabund, readsremoved, nrow = 3, labels = "AUTO")
+dnaabundplot=ggarrange(meanqubitplot, pctsurvplot, totalasvplot, nrow = 3, labels = "AUTO", heights = c(1,1,1.6))
+
+dnaabundplot
 
 ggsave(
-  filename=file.path(paths$results_figs,paste0("DNA_abundance_", GROUPING,".pdf")),
+  filename=file.path(paths$results_figs,paste0("DNA_comparison_", GROUPING,".pdf")),
   plot    =dnaabundplot,
   width   =7,
-  height  =14,
+  height  =10,
   units   ="in",
   device  =cairo_pdf,
   family  ="Arial"
 )
 ```
 
+###Pairwise combined results
+
+```{r}
+pairwise_all <- bind_rows(
+  qubit_pairwise,
+  surv_pairwise,
+  asv_pairwise
+)
+
+write.csv(pairwise_all, file=file.path(paths$results_tables, "model_pairwise_combined.csv"), row.names = F)
+```
 
 
 ## 3. Community dissimilarity
@@ -1063,7 +1648,7 @@ if (length(treatment_data_genus) > 0) {
   print(p1_genus)
   print(p2_genus)
   print(p3_genus)
-  }
+}
 
 ```
 
@@ -1136,13 +1721,13 @@ ggplot(hill_df_cov,
   )
 
 plot_df <- hill_df_cov %>%
-  select(Assemblage, S.obs, Hill_q0, qD.LCL, qD.UCL) %>%
+  dplyr::select(Assemblage, S.obs, Hill_q0, qD.LCL, qD.UCL) %>%
   pivot_longer(
     cols = c(S.obs, Hill_q0),
     names_to = "Estimate",
     values_to = "Richness"
   ) %>%
-  mutate(
+  dplyr::mutate(
     Estimate = factor(
       Estimate,
       levels = c("S.obs", "Hill_q0"),
@@ -1263,153 +1848,357 @@ rownames(sum_by_treatment) <- sum_by_treatment$Treatment
 sum_by_treatment <- sum_by_treatment[, -1]
 
 # Transpose so taxa are rows, treatments are columns
-heatmap_data <- t(sum_by_treatment)
-
+#heatmap_data <- t(sum_by_treatment)
+heatmap_data=sum_by_treatment
 # Log transform (log1p = log(1+x) to handle zeros)
 heatmap_data_log <- log1p(heatmap_data)
 
 
 # Create heatmap (no scaling)
 heatmap=pheatmap(heatmap_data_log,
-         scale = "none", fontsize_row = 8,
-         fontsize_col = 10,
+         scale = "none", fontsize_row = 10,
+         fontsize_col = 8,
          angle_col = 45,
-         cellwidth = 30,
-         cellheight = 10,
+         cellwidth = 10,
+         cellheight = 30,
          show_rownames = TRUE,
          show_colnames = TRUE,
-         cluster_rows = T,
-         cluster_cols = F,
-         color = colorRampPalette(c("white", "tan", "firebrick3"))(100))
+         cluster_rows = F,
+         cluster_cols = T,
+         color = colorRampPalette(c("white", "pink", "firebrick3"))(100),
+         legend = TRUE, legend_title = "Read counts")
 heatmap
 
 ggsave(
   filename=file.path(paths$results_figs,paste0("heatmap_", GROUPING, ".pdf")),
   plot    =heatmap,
-  width   =6,
-  height  =12,
+  width   =14,
+  height  =6,
   units   ="in",
   device  =cairo_pdf,
   family  ="Arial")
 ```
-
-### By Sample
+#### Summary table S5
 
 ```{r}
-# ============================================
-# HEATMAP - LOG-TRANSFORMED READS BY SITE
-# WITH TREATMENT GROUP COLORING
-# ============================================
+# 1. Match samples and metadata
+common_samples <- intersect(
+  rownames(com),
+  metadata[[SAMPLE]]
+)
 
+com_subset <- com[common_samples, , drop = FALSE]
+
+metadata_subset <- metadata %>%
+  filter(.data[[SAMPLE]] %in% common_samples) %>%
+  slice(match(common_samples, .data[[SAMPLE]]))
+
+# 2. Convert genus table to long format
+genus_summary <- as.data.frame(com_subset) %>%
+  rownames_to_column("Sample") %>%
+  pivot_longer(
+    cols = -Sample,
+    names_to = "Genus",
+    values_to = "Reads"
+  ) %>%
+  left_join(
+    metadata_subset %>%
+      transmute(
+        Sample = .data[[SAMPLE]],
+        TREATMENT
+      ),
+    by = "Sample"
+  ) %>%
+  filter(!is.na(TREATMENT)) %>%
+  group_by(Genus, TREATMENT) %>%
+  summarise(
+    Presence = as.integer(sum(Reads, na.rm = TRUE) > 0),
+    .groups = "drop"
+  ) %>%
+  pivot_wider(
+    names_from = TREATMENT,
+    values_from = Presence,
+    values_fill = 0
+  ) %>%
+  arrange(Genus)
+
+write.csv(genus_summary, file.path(paths$results_tables,paste0("heatmap_summary.csv")), row.names = F)
+
+```
+
+
+
+### Negative Controls
+
+```{r}
 library(pheatmap)
 
-# Match samples
-common_samples <- intersect(rownames(com), metadata[[SAMPLE]])
-com_subset <- com[common_samples, ]
-metadata_subset <- metadata[match(common_samples, metadata[[SAMPLE]]), ]
+# --------------------------------------------------
+# 1. Identify negative control samples
+# --------------------------------------------------
 
-# Check for duplicate SITEs with different treatments
-# This will help us debug
-field_treatment_check <- unique(metadata_subset[, c("SITE", "TREATMENT")])
-if(any(duplicated(field_treatment_check$SITE))) {
-  print("Warning: Some SITEs have multiple TREATMENTS!")
-  print(field_treatment_check[duplicated(field_treatment_check$SITE) | 
-                               duplicated(field_treatment_check$SITE, fromLast = TRUE), ])
-}
+control_meta <- metadata.decon %>%
+  filter(control_type != "Biological_sample") %>%
+  arrange(control_type)
 
-# Add SITE and TREATMENT to com_subset
-com_subset$SITE <- metadata_subset$SITE
-com_subset$TREATMENT <- metadata_subset$TREATMENT
-
-# Get taxa columns (all columns except SITE and TREATMENT)
-taxa_columns <- names(com_subset)[!names(com_subset) %in% c("SITE", "TREATMENT")]
-
-# Aggregate by SITE only (not by TREATMENT)
-# First, get unique SITE to treatment mapping
-field_treatment_map <- unique(metadata_subset[, c("SITE", "TREATMENT")])
-names(field_treatment_map)[2] <- "TREATMENT"
-
-# Aggregate reads by SITE (sum across barcodes)
-com_aggregated <- aggregate(com_subset[, taxa_columns], 
-                            by = list(SITE = com_subset$SITE), 
-                            FUN = sum)
-
-# Now add TREATMENT back based on the mapping
-com_aggregated$TREATMENT <- field_treatment_map$TREATMENT[match(com_aggregated$SITE, 
-                                                                 field_treatment_map$SITE)]
-
-# Set SITE as rownames (now they should be unique)
-rownames(com_aggregated) <- com_aggregated$SITE
-
-# Remove SITE and TREATMENT columns for the matrix
-com_field_matrix <- com_aggregated[, !names(com_aggregated) %in% c("SITE", "TREATMENT")]
-
-# Transpose so taxa are rows, SITE are columns
-heatmap_data <- t(com_field_matrix)
-
-# Log transform (log1p = log(1+x) to handle zeros)
-heatmap_data_log <- log1p(heatmap_data)
-
-# Create annotation for columns based on TREATMENT
-annotation_col <- data.frame(
-  Treatment = com_aggregated$TREATMENT
+control_samples <- intersect(
+  control_meta[[SAMPLE]],
+  names(otutab.predecon)
 )
-rownames(annotation_col) <- com_aggregated$SITE
 
-# Define colors for treatments
-unique_treatments <- unique(com_aggregated$TREATMENT)
-treatment_colors <- cols.method
-names(treatment_colors) <- unique_treatments
+# --------------------------------------------------
+# 2. Extract raw reads from negative controls
+# --------------------------------------------------
 
-# Optional: Specify custom colors
-# treatment_colors <- c(
-#   "Passive-Column" = "#1f78b4",
-#   "Passive-QuickExtract" = "#a6cee3",
-#   "Coffee-Column" = "#33a02c",
-#   "Coffee-QuickExtract" = "#b2df8a",
-#   "Sylphium" = "#e31a1c"
-# )
+control_data <- otutab.predecon %>%
+  dplyr::select(
+    all_of(c(OTU_ID, control_samples))
+  ) %>%
+  left_join(
+    apscale.info %>%
+      dplyr::select(all_of(c(OTU_ID, "Genus"))),
+    by = OTU_ID
+  )
+
+# --------------------------------------------------
+# 3. Aggregate raw reads by Genus
+# --------------------------------------------------
+
+control_genus <- control_data %>%
+  mutate(
+    Genus = ifelse(
+      is.na(Genus) | Genus == "",
+      "Unclassified",
+      Genus
+    )
+  ) %>%
+  group_by(Genus) %>%
+  summarise(
+    across(
+      all_of(control_samples),
+      ~ sum(.x, na.rm = TRUE)
+    ),
+    .groups = "drop"
+  )
+
+# --------------------------------------------------
+# 4. Create genus x control sample matrix
+# --------------------------------------------------
+
+heatmap_data <- as.data.frame(control_genus)
+
+rownames(heatmap_data) <- heatmap_data$Genus
+
+heatmap_data$Genus <- NULL
+
+heatmap_data <- as.matrix(heatmap_data)
+
+# Remove genera not detected in any control
+heatmap_data <- heatmap_data[
+  rowSums(heatmap_data) > 0,
+  ,
+  drop = FALSE
+]
+
+# --------------------------------------------------
+# 5. Create column annotations
+# --------------------------------------------------
+
+annotation_col <- control_meta %>%
+  filter(.data[[SAMPLE]] %in% control_samples) %>%
+  arrange(match(.data[[SAMPLE]], control_samples)) %>%
+  dplyr::select(
+    all_of(SAMPLE),
+    control_type,
+    FILTRATION
+  ) %>%
+  as.data.frame()
+
+rownames(annotation_col) <- annotation_col[[SAMPLE]]
+annotation_col[[SAMPLE]] <- NULL
+
+annotation_col <- annotation_col[
+  colnames(heatmap_data),
+  ,
+  drop = FALSE
+]
 
 annotation_colors <- list(
-  Treatment = treatment_colors
+  FILTRATION = cols.filt
 )
 
-# Order by treatment for better visualization
-order_idx <- order(com_aggregated$TREATMENT)
-heatmap_data_ordered <- heatmap_data_log[, order_idx]
-annotation_col_ordered <- annotation_col[order_idx, , drop = FALSE]
+# FIELD_ID used only as x-axis labels
+sample_labels <- control_meta %>%
+  filter(.data[[SAMPLE]] %in% control_samples) %>%
+  arrange(match(.data[[SAMPLE]], control_samples)) %>%
+  pull(FIELD_ID)
 
-# Calculate gaps between treatment groups
-treatment_counts <- table(com_aggregated$TREATMENT[order_idx])
-gaps_col <- cumsum(treatment_counts)[-length(treatment_counts)]
+# --------------------------------------------------
+# 6. Log-transform raw read counts
+# --------------------------------------------------
 
-# Create heatmap with SITE as sample labels
-sampleheatmap=pheatmap(heatmap_data_ordered,
-         scale = "none", 
-         fontsize_row = 8,
-         fontsize_col = 10,
-         angle_col = 45,
-         cellwidth = 25,
-         cellheight = 10,
-         show_rownames = TRUE,
-         show_colnames = TRUE,
-         cluster_rows = TRUE,
-         cluster_cols = FALSE,
-         gaps_col = gaps_col,
-         color = colorRampPalette(c("white", "tan", "firebrick3"))(100),
-         annotation_col = annotation_col_ordered,
-         annotation_colors = annotation_colors,
-         annotation_legend = TRUE,
-         main = "Heatmap of OTU abundances by SITE")
+heatmap_data_log <- log1p(heatmap_data)
+
+# --------------------------------------------------
+# 7. Generate heatmap
+# --------------------------------------------------
+
+heatmap_controls <- pheatmap(
+  heatmap_data_log,
+  scale = "none",
+  annotation_col = annotation_col,
+  annotation_colors = annotation_colors,
+  labels_col = sample_labels,
+  fontsize_row = 8,
+  fontsize_col = 8,
+  angle_col = 45,
+  cellwidth = 25,
+  cellheight = 12,
+  show_rownames = TRUE,
+  show_colnames = TRUE,
+  cluster_rows = TRUE,
+  cluster_cols = FALSE,
+  border_color = "black",
+  color = colorRampPalette(
+    c("white", "pink", "black")
+  )(100),
+  legend = TRUE,
+  legend_breaks = log1p(c(0, 10, 100, 1000, 10000)),
+  legend_labels = c("0", "10", "100", "1,000", "10,000"),
+  legend_title = "Read counts"
+)
+
+heatmap_controls
 
 
 ggsave(
-  filename=file.path(paths$results_figs,paste0("heatmap_", GROUPING, ".pdf")),
-  plot    =sampleheatmap,
-  width   =25,
-  height  =12,
+  filename=file.path(paths$results_figs,paste0("heatmap_controls.pdf")),
+  plot    =heatmap_controls,
+  width   =13,
+  height  =6,
+  units   ="in",
+  device  =cairo_pdf,
+  family  ="Arial")
+
+```
+
+```{r}
+# --------------------------------------------------
+# 1. Calculate total raw reads per extraction blank
+# --------------------------------------------------
+
+control_totals <- otutab.predecon %>%
+  dplyr::select(
+    all_of(c(OTU_ID, control_samples))
+  ) %>%
+  summarise(
+    across(
+      all_of(control_samples),
+      ~ sum(.x, na.rm = TRUE)
+    )
+  ) %>%
+  tidyr::pivot_longer(
+    cols = everything(),
+    names_to = SAMPLE,
+    values_to = "total_reads"
+  ) %>%
+  left_join(
+    control_meta %>%
+      dplyr::select(
+        all_of(SAMPLE),
+        FIELD_ID,
+        control_type,
+        FILTRATION
+      ),
+    by = SAMPLE
+  )
+
+# Retain extraction blanks only
+control_totals <- control_totals %>%
+  filter(control_type == "Extraction_blank")
+
+# --------------------------------------------------
+# 2. Kruskal-Wallis test
+# --------------------------------------------------
+
+kruskal.test(
+  total_reads ~ FILTRATION,
+  data = control_totals
+)
+
+# --------------------------------------------------
+# 3. Dunn's post-hoc test
+# --------------------------------------------------
+
+library(FSA)
+
+dunn_results <- dunnTest(
+  total_reads ~ FILTRATION,
+  data = control_totals,
+  method = "bh"
+)
+
+dunn_results$res
+
+# --------------------------------------------------
+# 4. Plot raw read abundance
+# --------------------------------------------------
+
+contammethod <- ggplot(
+  control_totals,
+  aes(
+    x = FILTRATION,
+    y = total_reads,
+    fill = FILTRATION
+  )
+) +
+  geom_violin(
+    alpha = 0.5,
+    scale = "width"
+  ) +
+  geom_boxplot(
+    width = 0.2,
+    alpha = 0.7,
+    outlier.shape = NA
+  ) +
+  geom_jitter(
+    width = 0.2,
+    alpha = 0.3,
+    size = 2
+  ) +
+  stat_summary(
+    fun = mean,
+    geom = "point",
+    shape = 23,
+    size = 2,
+    fill = "white"
+  ) +
+  scale_fill_manual(
+    values = cols.filt
+  ) +
+  labs(
+    x = "",
+    y = "Total raw reads in extraction blanks"
+  ) +
+  My_Theme +
+  theme(
+    legend.position = "none",
+    axis.text.x = element_text(
+      angle = 45,
+      hjust = 1,
+      vjust = 1
+    )
+  ) +
+  scale_y_log10()
+
+contammethod
+
+ggsave(
+  filename=file.path(paths$results_figs,paste0("contamination_method.pdf")),
+  plot    =contammethod,
+  width   =6,
+  height  =4,
   units   ="in",
   device  =cairo_pdf,
   family  ="Arial")
 ```
-
