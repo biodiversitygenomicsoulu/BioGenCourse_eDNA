@@ -5,6 +5,8 @@ date: "2025-11-25"
 output: html_document
 ---
 
+# Setup
+
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo = TRUE)
 library(ggplot2)
@@ -18,6 +20,7 @@ library(grid)
 library(gtools)
 library(eulerr)
 library(VennDiagram)
+library(ComplexUpset)
 
 My_Theme = theme_set(theme_bw()+theme(
   panel.grid.major = element_blank(), 
@@ -58,53 +61,42 @@ My_Theme = theme_set(theme_bw()+theme(
   title = element_text(size=14, color="black", face="bold"),
   axis.title = element_text(size=12, face="bold", colour = "black"), 
   axis.text = element_blank()))
-
-cols.region=c("#b45a8e", "#b6ccd7") #keehi, maunalua
-cols.method=c("#4282aa", "#F26419") #active, passive
-cols.marker=c(
-  "#8CB89F",  # Algae23S
-  "#CE6A85",  # Corals16S
-  "#F6AE2D",  # Eukaryotes18S
-  "#844E6B",  # FishMFU
-  "#1E555C",  # InvertsCOI
-  "black"
-)
-
-cols.all=c("#4282aa", #active
-           "#8CB89F", #algae
-           "#CE6A85", #coral
-           "#F6AE2D", #eukary
-           "#844E6B", #fish
-           "#1E555C", #invert
-           "#b45a8e", #keehi
-           "#b6ccd7", #mauna
-           "#F26419") #passive
 
 #### Set Taxonomic Rank to Plot ######################################
 taxonomic.rank <- "Genus" 
 ######################################################################
+
+paths=list(
+  data_raw      ="data/raw",
+  data_processed="data/processed",
+  results_rds   ="results/rds",
+  results_tables="results/tables",
+  results_figs  ="results/figures"
+)
+
+walk(paths, dir.create, showWarnings = FALSE, recursive = TRUE)
 ```
 
-# 1. Load Data
+# Import data
 
 ```{r}
 # Read tables
-table.1 <- read.csv(file.choose(), header=T); table.1$Marker <- "MiBird data.long"
-table.2 <- read.csv(file.choose(), header=T); table.2$Marker <- "Teleo2 data.long"
+table.1 <- read.csv(file.path(paths$data_processed, "data_long_MiBird.csv"), header=T)
+table.2 <- read.csv(file.path(paths$data_processed, "data_long_Teleo2.csv"), header=T)
 
-# MERGE INPUT DATA
 table.compare <- rbind(table.1, table.2) #table.4
+```
 
-# Get unique taxonomic information from Phylum to Genus
+# Upset Plot by Genus
+
+```{r}
 unique_taxonomy <- table.compare %>%
-  select(Phylum, Class, Order, Family, Genus) %>%
+  dplyr::select(Phylum, Class, Order, Family, Genus) %>%
   distinct() %>%
-  arrange(Phylum, Class, Order, Family, Genus)
-
+  dplyr::arrange(Phylum, Class, Order, Family, Genus)
 
 rank_sym <- sym(taxonomic.rank)
 
-# SQUISH WHITESPACE IN TAXA
 table.compare <- table.compare %>%
   mutate(
     !!rank_sym := str_squish(!!rank_sym)
@@ -129,72 +121,211 @@ rank_filtration <- df_rank %>%
 rank_filtration <- rank_filtration %>%
   rename(taxon = !!rank_sym)
 
-library(ComplexUpset)
-filename <- paste0("3upset_", taxonomic.rank, ".pdf")
-#cairo_pdf(filename = filename, width=7, height=4, family="Arial")
-upset(
+upsetplot=upset(
   rank_filtration,
-  intersect = c("Coffee-Column", "Coffee-QuickExtract", "Passive-Column", "Passive-QuickExtract", "Sylphium-Sylphium"),  # the FILTRATION columns
+  intersect = c("Coffee-Column", "Coffee-QuickExtract", "Passive-Column", "Passive-QuickExtract", "Sylphium-Sylphium"), 
   name = "Filtration Method",
   width_ratio = 0.2
 )
-#dev.off()
+upsetplot
+
+ggsave(file.path(paths$results_figs, "upset_method.pdf"),plot = upsetplot, width= 10,    height = 6, units = "in", device = cairo_pdf)
 
 rank_filtration$Genus=rank_filtration$taxon
 rank_filtration$taxon=NULL
 rank_filtration=merge(unique_taxonomy, rank_filtration, by="Genus")
-#write.csv(rank_filtration, file = "2upsetdata_method.csv", row.names = F)
+
+write.csv(rank_filtration, file.path(paths$data_processed, "2upsetdata_method.csv"), row.names = F)
 ```
 
+# Upset Plot by ASV
 
 ```{r}
-ranks <- c("Phylum", "Class", "Order", "Family", "Genus")
-library(dplyr)
-library(tidyr)
-library(stringr)
-library(ComplexUpset)
-library(rlang)
+method_cols <- c("Coffee-Column", "Coffee-QuickExtract",
+                 "Passive-Column", "Passive-QuickExtract",
+                 "Sylphium-Sylphium")
 
-# Suppose table.compare is already loaded (merged from all markers)
-# and FILTRATION column exists (Active / Passive)
+unresolved <- c(NA, "", "dropped", "unidentified", "NA", "Unknown", "unassigned") # our data uses NA
 
-# Stack all ranks together
-rank_long <- lapply(ranks, function(rank_name) {
-  
-  rank_sym <- sym(rank_name)
-  
-  table.compare %>%
-    # squish whitespace
-    mutate(!!rank_sym := str_squish(!!rank_sym)) %>%
-    # filter out NA/dropped
-    filter(!is.na(!!rank_sym), !!rank_sym != "dropped") %>%
-    # keep only unique combinations of taxon + FILTRATION
-    distinct(!!rank_sym, TREATMENT) %>%
-    mutate(present = 1) %>%
-    pivot_wider(
-      names_from = TREATMENT,
-      values_from = present,
-      values_fill = 0
-    ) %>%
-    rename(taxon = !!rank_sym) %>%
-    # add rank column
-    mutate(rank = rank_name)
-  
-}) %>% bind_rows()
-# Optional: reorder ranks for plotting
-rank_long$rank <- factor(rank_long$rank, levels = ranks)
+clean_rank <- function(x) {
+  x <- str_squish(as.character(x))
+  x[x %in% unresolved] <- NA_character_
+  x
+}
 
-#cairo_pdf(filename = "3upset_method.pdf", width=7, height=4, family="Arial")
-upset(
-  rank_long,
-  intersect = c("Coffee-Column", "Coffee-QuickExtract", "Passive-Column", "Passive-QuickExtract", "Sylphium-Sylphium"),  # the FILTRATION columns
-  name = "Filtration Method",
-  width_ratio = 0.2,
-  base_annotations = list(
-    'Intersection size' = intersection_size(
-      mapping = aes(fill = rank)  # just map fill, don't specify geom
-    )
+otu_rank <- table.compare %>%
+  # "Detected" = any positive abundance
+  filter(!is.na(abundance), abundance > 0) %>%
+  transmute(
+    OTU_ID,
+    Species = clean_rank(Species),
+    Genus   = clean_rank(Genus),
+    Family  = clean_rank(Family)
+  ) %>%
+  distinct() %>%
+  {
+    dup <- count(., OTU_ID) %>% filter(n > 1)
+    if (nrow(dup) > 0)
+      warning("Conflicting taxonomy for ", nrow(dup), " OTU_IDs")
+    .
+  } %>%
+  distinct(OTU_ID, .keep_all = TRUE) %>%
+  mutate(
+    lowest_rank = case_when(
+      !is.na(Species) ~ "Species",
+      !is.na(Genus)   ~ "Genus",
+      !is.na(Family)  ~ "Family",
+      TRUE            ~ "Above family"
+    ),
+    lowest_rank = factor(lowest_rank,
+                         levels = c("Species", "Genus", "Family", "Above family"))
   )
-) 
-#dev.off()
+
+otu_rank %>% count(lowest_rank)
+nrow(otu_rank)
+
+otu_method <- table.compare %>%
+  filter(!is.na(abundance), abundance > 0) %>%
+  distinct(OTU_ID, TREATMENT) %>%
+  mutate(present = 1L) %>%
+  pivot_wider(names_from  = TREATMENT,
+              values_from = present,
+              values_fill = 0L) %>%
+  mutate(across(all_of(method_cols), ~ coalesce(.x, 0L)))
+
+otu_plot <- otu_method %>%
+  left_join(otu_rank %>% dplyr::select(OTU_ID, lowest_rank), by = "OTU_ID")
+
+upsetasvplot=upset(
+  otu_plot,
+  intersect = method_cols,
+  name  = "Filtration Method",
+  width_ratio = 0.25,
+  base_annotations = list(
+    'Features detected' = intersection_size(
+      mapping = aes(fill = lowest_rank)
+    ) +
+      scale_fill_manual(
+        values = c(Species      = "#1E555C",
+                   Genus        = "#4282aa",
+                   Family       = "#8CB89F",
+                   `Above family` = "#F6AE2D"),
+        name = "Lowest rank resolved"
+      ) +
+      labs(y = "Number of features (ASVs)")
+  ),
+  set_sizes = upset_set_size()
+)
+
+upsetasvplot
+
+otu_plot %>% dplyr::summarise(across(all_of(method_cols), sum))
+
+intersectsummary=otu_plot %>%
+  mutate(intersection = apply(across(all_of(method_cols)), 1,
+                              function(x) paste(method_cols[x == 1], collapse = " + "))) %>%
+  count(intersection, lowest_rank) %>%
+  pivot_wider(names_from = lowest_rank, values_from = n, values_fill = 0) %>%
+  mutate(total = rowSums(across(where(is.numeric)))) %>%
+  arrange(desc(total)) %>%
+  print(n = Inf)
+
+intersectsummary
+```
+
+# Upset Plot by Marker
+
+```{r}
+marker_cols <- c("MiBird", "Teleo2")
+
+unresolved <- c(NA, "", "dropped", "unidentified", "NA", "Unknown", "unassigned")
+clean_rank <- function(x) {
+  x <- str_squish(as.character(x))
+  x[x %in% unresolved] <- NA_character_
+  x
+}
+
+genus_marker <- table.compare %>%
+  filter(!is.na(abundance), abundance > 0) %>%
+  mutate(Genus = clean_rank(Genus)) %>%
+  filter(!is.na(Genus)) %>%
+  distinct(Genus, Marker) %>%
+  mutate(present = 1L) %>%
+  pivot_wider(names_from  = Marker,
+              values_from = present,
+              values_fill = 0L) %>%
+  mutate(across(all_of(marker_cols), ~ coalesce(.x, 0L)))
+
+
+genus_rank <- table.compare %>%
+  filter(!is.na(abundance), abundance > 0) %>%
+  mutate(
+    Genus   = clean_rank(Genus),
+    Species = clean_rank(Species),
+    Family  = clean_rank(Family)
+  ) %>%
+  filter(!is.na(Genus)) %>%
+  group_by(Genus) %>%
+  summarise(
+    n_species_resolved = sum(!is.na(Species)),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    lowest_rank = if_else(n_species_resolved > 0, "Species", "Genus only"),
+    lowest_rank = factor(lowest_rank, levels = c("Species", "Genus only"))
+  )
+
+genus_plot <- genus_marker %>%
+  left_join(genus_rank %>% dplyr::select(Genus, lowest_rank), by = "Genus")
+
+upsetmarkerplot=upset(
+  genus_plot,
+  intersect = marker_cols,
+  name      = "Marker",
+  width_ratio = 0.25,
+  base_annotations = list(
+    'Genera detected' = intersection_size(
+      mapping = aes(fill = lowest_rank)
+    ) +
+      scale_fill_manual(
+        values = c(Species    = "#1E555C",
+                   `Genus only` = "#4282aa"),
+        name = "Best resolution"
+      ) +
+      labs(y = "Number of genera")
+  ),
+  set_sizes = upset_set_size()
+)
+upsetmarkerplot
+
+ggsave(file.path(paths$results_figs, "upset_marker.pdf"),plot = upsetmarkerplot, width= 10,    height = 6, units = "in", device = cairo_pdf)
+
+genus_plot %>%
+  mutate(intersection = apply(across(all_of(marker_cols)), 1,
+                              function(x) paste(marker_cols[x == 1], collapse = " + "))) %>%
+  count(intersection, lowest_rank) %>%
+  pivot_wider(names_from = lowest_rank, values_from = n, values_fill = 0) %>%
+  mutate(total = rowSums(across(where(is.numeric)))) %>%
+  arrange(desc(total)) #%>%
+  #write.csv("intersection_breakdown_marker.csv", row.names = FALSE)
+```
+
+# Distinct genera detected
+
+```{r}
+method_cols <- c("Coffee-Column", "Coffee-QuickExtract",
+                 "Passive-Column", "Passive-QuickExtract",
+                 "Sylphium-Sylphium")
+
+total_distinct_genera <- rank_filtration %>%
+  filter(if_any(all_of(method_cols), ~ .x == 1)) %>%
+  nrow()
+
+total_distinct_genera
+
+genera <- rank_filtration %>%
+  filter(if_any(all_of(method_cols), ~ .x == 1)) %>%
+  pull(taxon)
+
+genera
 ```

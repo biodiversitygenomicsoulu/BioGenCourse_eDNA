@@ -1237,17 +1237,13 @@ facet_labels <- c(
 # Rename the Marker factor
 PDAT$Marker_label <- factor(PDAT$Marker, 
                             levels = c("MiBird", "Teleo2"),
-                            labels = c("MiBird (Stress = 0.08)", "Teleo2 (Stress = 0.15)"))
+                            labels = c("MiBird (Stress = 0.09)", "Teleo2 (Stress = 0.16)"))
 
 nmds.plot <- ggplot(PDAT, aes(x = NMDS1, y = NMDS2, colour = group_factor)) +
   geom_vline(xintercept = 0, lty = 2, col = "grey66") + 
   geom_hline(yintercept = 0, lty = 2, col = "grey66") + 
   geom_point(alpha = 0.6, size = 2) +
-  stat_ellipse(aes(fill = group_factor),
-               level = 0.95, 
-               geom = "polygon", 
-               alpha = 0.15,
-               colour = NA) +
+  stat_ellipse(aes(fill = group_factor), level = 0.95,  geom = "polygon",  alpha = 0.15, colour = NA) +
   facet_wrap(~ Marker_label, scales = "free", ncol = 2) +
   My_Theme +  
   labs(colour = NULL, 

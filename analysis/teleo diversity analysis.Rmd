@@ -250,12 +250,14 @@ data_long <- as.data.frame(community.table.t) %>%
     values_to = "abundance"
   )
 
-# Remove zero abundances (optional)
+# Remove zero abundances 
 data_long <- data_long %>%
   filter(abundance > 0)
 
 data_long=merge(data_long, metadata, by=SAMPLE)
 data_long=merge(data_long, apscale.info, by=OTU_ID)
+
+write.csv(data_long, file.path(paths$data_processed, "data_long_Teleo2.csv"), row.names = F)
 ```
 
 ## 3. Community dissimilarity
