@@ -1,7 +1,7 @@
 ---
 title: "eDNA Course - Diversity analysis"
 author: "Patrick Nichols"
-date: "2026-07-02"
+date: "2026-12"
 output: html_document
 ---
 
@@ -60,7 +60,7 @@ walk(paths, dir.create, showWarnings = FALSE, recursive = TRUE)
 cols.method=c("#031d44", "#1a659e", "#d5896f", "#dab785", "#70a288", "snow3", "black")
 
 #### RUN SETTINGS #######################################################
-num.blanks=27 # how many columns of blanks/negative control samples?
+num.blanks=26 # how many columns of blanks/negative control samples?
 SAMPLE="Sample_ID" # name of metadata column with sample IDs
 OTU_ID="OTU_ID" # name of OTU ID column in OTU table
 GROUPING="TREATMENT" # name of grouping variable column in metadata
@@ -70,7 +70,7 @@ distance.method="bray" #choose distance method for community dissimilarity ordin
 
 #### READ IN OTU TABLE ##################################################
 otutab.raw=read_excel(file.path(paths$data_raw, "combined_data_read_table.xlsx"))  # raw OTU table, with Unique ID/OTU_ID as first column, apscale taxonomic information
-otutab.predecon=otutab.raw[,c(1:257)] # select only OTU ID and numerical read count columns
+otutab.predecon=otutab.raw[,c(1:201)] # select only OTU ID and numerical read count columns
 otutab.predecon[, -1] <- lapply(otutab.predecon[, -1], function(x) {
   if(is.character(x)) as.numeric(trimws(x)) else x
 })
@@ -78,7 +78,7 @@ otutab.predecon[, -1] <- lapply(otutab.predecon[, -1], function(x) {
 otutab.predecon <- otutab.predecon[rowSums(otutab.predecon[, -1]) != 0, ]
 # Remove zero-sum columns (keep ID column)
 otutab.predecon <- otutab.predecon[, c(1, which(colSums(otutab.predecon[, -1]) != 0) + 1)]
-apscale.info=otutab.raw[,c(1,258:ncol(otutab.raw))] # select taxonomic info and other columns from apscale
+apscale.info=otutab.raw[,c(1,202:ncol(otutab.raw))] # select taxonomic info and other columns from apscale
 #########################################################################
 
 #### READ IN METADATA FILE #############################################
@@ -116,19 +116,17 @@ write.csv(decontaminated.table.metadata, file=file.path(paths$data_processed, "d
 
 ### Data cleaning and prepping
 
-This block removes human-related taxa (genus Homo) from the dataset and renames the rows using organism IDs. It then isolates the taxonomic classification columns into a separate table called 'taxa'.
-
 ```{r}
 otutab=decontaminated.table.metadata
 
 # Filter unwanted taxa
-data=subset(otutab, Order !="Primates") # if taxonomy information is present in OTU table
-data=subset(data, Kingdom !="NoMatch") # if taxonomy information is present in OTU table
-data=subset(data, Genus !="Cranioleuca") # if taxonomy information is present in OTU table
+data=subset(otutab, Order !="Primates") 
+data=subset(data, Kingdom !="NoMatch") 
+data=subset(data, Genus !="Cranioleuca") 
 
 
 row.names(data)=data[[OTU_ID]]
-final=data[,2:230] # Update me!!
+final=data[,2:175] # Update me!!
 rownames(final)=data[["OTU_ID"]]
 
 final.t=as.data.frame(t(final))
@@ -157,8 +155,6 @@ taxa[[OTU_ID]]=rownames(taxa)
 
 
 ### Transformations
-
-This code prepares three versions of your OTU table (raw counts, Hellinger-transformed, and eDNA index), then lets you choose one for downstream analysis. The final steps transpose the table so taxa become columns and samples become rows, then merges it with site metadata for statistical testing.
 
 #### Raw Reads (no transformation)
 
@@ -262,8 +258,6 @@ data_long=merge(data_long, apscale.info, by=OTU_ID)
 
 ## 3. Community dissimilarity
 
-This code calculates community dissimilarity using a chosen distance method (e.g., Bray-Curtis), then runs non-metric multidimensional scaling (NMDS) to visualize how samples cluster in 2D space, with ellipses showing 95% confidence intervals for each group. It then uses envfit to identify which environmental or metadata variables are significantly correlated with the community patterns (p < 0.05), adding them as arrows to the NMDS plot to show direction and strength of influence.
-
 ### MDS
 
 ```{r}
@@ -320,17 +314,13 @@ ggsave(
 
 ### Dispersion test
 
-Tests for homogeneity of dispersion, The p-value is greater than 0.05, indicating that the homogeneity of dispersion across the groups is not significantly different. In other words, the variation within the groups (dispersion) is similar, and there is no strong evidence to suggest that one group is more or less dispersed than the others.The lack of significance in betadisper indicates that the spread of points (dispersion) within STEP groups is not significantly different, meaning that the differences in the dissimilarities found in adonis2 are more likely due to differences in group centroids rather than differences in variability within the groups.
-
 ```{r}
 # Check for variability across SITE groups
 dispersion <- betadisper(table.dist, group = metatable.reps[[GROUPING]])
-anova(dispersion) # if significant -> ANOSIM suggested over PERMANOVA
+anova(dispersion) 
 ```
 
 ### Centroid tests
-
-This code runs two statistical tests to check if your groups (e.g., sites or treatments) have significantly different microbial communities. ANOSIM tests whether differences between groups are larger than differences within groups (R close to 1 = strong separation), while PERMANOVA tests if group membership explains a significant portion of the variation in community composition (p-value < 0.05 indicates significant differences).
 
 #### ANOSIM
 
@@ -344,179 +334,4 @@ anosim.mod
 ```{r}
 permanova.mod=adonis2(table.dist ~ TREATMENT, data = metatable.reps, permutations = numperm)
 permanova.mod 
-```
-
-## 4. Replicate dispersion
-
-```{r}
-# --- 4.1 Beta dispersion within station × pipeline -----------------
-
-# Create a finer grouping factor that distinguishes station x pipeline
-metatable.reps <- metatable.reps %>%
-  mutate(
-    STATION_PIPELINE = paste(SITE, TREATMENT, sep = " | "),
-    STATION_PIPELINE = factor(STATION_PIPELINE)
-  )
-
-# Global dispersion test at the station x pipeline resolution
-disp_all <- betadisper(table.dist, group = metatable.reps$STATION_PIPELINE)
-anova(disp_all)                  # do station x pipeline groups differ in dispersion?
-permutest(disp_all, permutations = numperm)
-TukeyHSD(disp_all)               # which pairs differ
-
-# Per-station dispersion test (compares pipelines within each station)
-for (s in unique(metatable.reps$SITE)) {
-  idx <- metatable.reps$SITE == s
-  if (sum(idx) < 6) next
-  d_s <- as.dist(as.matrix(table.dist)[idx, idx])
-  g_s <- droplevels(factor(metatable.reps$TREATMENT[idx]))
-  bd_s <- betadisper(d_s, group = g_s)
-  cat("\n=== Station:", s, "===\n")
-  print(anova(bd_s))
-  print(TukeyHSD(bd_s))
-}
-
-# Visualise: distance-to-centroid per replicate, faceted by station
-disp_df <- data.frame(
-  Sample_ID   = names(disp_all$distances),
-  distance    = disp_all$distances,
-  STATION_PIPELINE = metatable.reps$STATION_PIPELINE[match(names(disp_all$distances), metatable.reps$Sample_ID)],
-  SITE        = metatable.reps$SITE[match(names(disp_all$distances), metatable.reps$Sample_ID)],
-  TREATMENT   = metatable.reps$TREATMENT[match(names(disp_all$distances), metatable.reps$Sample_ID)]
-)
-
-disp_plot <- ggplot(disp_df, aes(x = TREATMENT, y = distance, fill = TREATMENT)) +
-  geom_boxplot(width = 0.5, outlier.shape = NA, alpha = 0.7) +
-  geom_jitter(width = 0.15, alpha = 0.5, size = 1.5) +
-  facet_wrap(~ SITE) +
-  scale_fill_manual(values = cols.method) +
-  labs(x = NULL, y = "Distance to group centroid\n(Bray-Curtis)") +
-  My_Theme +
-  theme(legend.position = "none",
-        axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1))
-
-disp_plot
-
-```
-
-
-## 6. Indicator taxa
-This code aggregates OTUs by a higher taxonomic rank (e.g., genus or family), then runs indicator species analysis (IndVal) to identify which taxa are significantly associated with specific groups (e.g., sites or treatments). It filters significant indicators (adjusted p < 0.15), then creates a faceted time-series plot showing how the abundance of each indicator taxon changes over time, with separate panels for each group and each indicator taxon, using violin-boxplots and a dashed line connecting medians.
-
-### Aggregate OTU table
-
-```{r}
-group=as.factor(metatable.reps[[GROUPING]])
-taxonomic.rank=community.data[[TAXONOMICRANK]] 
-
-com=community.table.t
-
-colnames(com)=taxonomic.rank
-
-prefixes = unique(sub("\\..*", "", colnames(com)))
-prefixes = prefixes[prefixes != ""]
-
-com=sapply(prefixes, function(x) rowSums(com[,startsWith(colnames(com), x), drop=F])) ##OTU table with combined taxonomies (no repeated columns)
-
-com=as.data.frame(com)
-
-ncom=ncol(com)
-```
-
-### IndVal analysis
-
-```{r}
-##BY SITE
-# Run indicator species analysis
-indval.site = multipatt(com, group, control = how(nperm = numperm), duleg = T, func="IndVal.g")
-
-# View summary
-summary(indval.site)
-
-# Extract results as a dataframe
-summary_result = as.data.frame(indval.site$sign)
-
-# Extract p-values from the results
-pvals <- indval.site$sign$p.value
-
-# Adjust p-values using Benjamini-Hochberg (FDR) correction
-pvals_adj <- p.adjust(pvals, method = "BH")
-
-# Add adjusted p-values back to results
-summary_result$p.adjusted <- pvals_adj
-
-# Filter significant species after correction (adjusted p-value < 0.05)
-significant_species <- summary_result[pvals < 0.05, ]
-
-# Get the site/group that each indicator taxa is associated with
-# For each row in significant_species, find which "s." column has value 1
-indicator_groups <- apply(significant_species[, grep("^s\\.", names(significant_species))], 1, function(x) {
-  # Find column names where value is 1
-  sites <- names(x)[x == 1]
-  # Remove the "s." prefix
-  sites <- gsub("^s\\.", "", sites)
-  # If multiple sites, combine with comma, otherwise return single site
-  if(length(sites) > 1) {
-    return(paste(sites, collapse = ", "))
-  } else if(length(sites) == 1) {
-    return(sites)
-  } else {
-    return(NA)
-  }
-})
-
-# Add this information to significant_species
-significant_species$indicator_group <- indicator_groups
-significant_species$indicator_taxon <- rownames(significant_species)
-
-significant_species
-```
-
-## 7. Heatmap
-
-```{r}
-# ============================================
-# HEATMAP - LOG-TRANSFORMED SUMMED READS BY TREATMENT
-# ============================================
-
-library(pheatmap)
-
-# Match samples
-common_samples <- intersect(rownames(com), metadata[[SAMPLE]])
-com_subset <- com[common_samples, ]
-metadata_subset <- metadata[match(common_samples, metadata[[SAMPLE]]), ]
-
-# Sum reads by treatment
-sum_by_treatment <- aggregate(com_subset, 
-                              by = list(Treatment = metadata_subset$TREATMENT), 
-                              FUN = sum)
-
-# Set treatment as rownames and remove the Treatment column
-rownames(sum_by_treatment) <- sum_by_treatment$Treatment
-sum_by_treatment <- sum_by_treatment[, -1]
-
-# Transpose so taxa are rows, treatments are columns
-heatmap_data <- t(sum_by_treatment)
-
-# Optional: Remove taxa with zero reads across all treatments
-#heatmap_data <- heatmap_data[rowSums(heatmap_data) > 0, ]
-
-# Log transform (log1p = log(1+x) to handle zeros)
-heatmap_data_log <- log1p(heatmap_data)
-
-write.csv(heatmap_data_log, file=file.path(paths$data_processed, "heatmap_data_MiBird.csv"), row.names = F)
-
-# Create heatmap (no scaling)
-heatmap=pheatmap(heatmap_data_log,
-         scale = "none", fontsize_row = 8,
-         fontsize_col = 10,
-         angle_col = 45,
-         cellwidth = 30,
-         cellheight = 10,
-         show_rownames = TRUE,
-         show_colnames = TRUE,
-         cluster_rows = T,
-         cluster_cols = F,
-         color = colorRampPalette(c("white", "tan", "firebrick3"))(100))
-heatmap
 ```

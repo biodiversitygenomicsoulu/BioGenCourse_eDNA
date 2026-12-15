@@ -1,7 +1,7 @@
 ---
 title: "eDNA Course - Diversity analysis"
 author: "Patrick Nichols"
-date: "2026-07-02"
+date: "2026-12"
 output: html_document
 ---
 
@@ -9,7 +9,7 @@ output: html_document
 
 Session -> Set working directory -> To source file location...
 
-Carefully update the user-defined settings for each run, making sure column names and index positions match.
+Carefully update the user-defined settings for each run, making sure column names and index positions match. Also, update Line 377.
 
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo = TRUE)
@@ -88,7 +88,7 @@ distance.method="bray" #choose distance method for community dissimilarity ordin
 
 #### READ IN OTU TABLE ##################################################
 otutab.raw=read_excel(file.path(paths$data_raw, "combined_data_read_table.xlsx"))  # raw OTU table, with Unique ID/OTU_ID as first column, apscale taxonomic information
-otutab.predecon=otutab.raw[,c(1:203)] # select only OTU ID and numerical read count columns
+otutab.predecon=otutab.raw[,c(1:201)] # select only OTU ID and numerical read count columns
 otutab.predecon[, -1] <- lapply(otutab.predecon[, -1], function(x) {
   if(is.character(x)) as.numeric(trimws(x)) else x
 })
@@ -96,7 +96,7 @@ otutab.predecon[, -1] <- lapply(otutab.predecon[, -1], function(x) {
 otutab.predecon <- otutab.predecon[rowSums(otutab.predecon[, -1]) != 0, ]
 # Remove zero-sum columns (keep ID column)
 otutab.predecon <- otutab.predecon[, c(1, which(colSums(otutab.predecon[, -1]) != 0) + 1)]
-apscale.info=otutab.raw[,c(1,204:ncol(otutab.raw))] # select taxonomic info and other columns from apscale
+apscale.info=otutab.raw[,c(1,202:ncol(otutab.raw))] # select taxonomic info and other columns from apscale
 #########################################################################
 
 #### READ IN METADATA FILE #############################################
@@ -132,6 +132,8 @@ metadata$QUBIT=as.numeric(gsub(",", ".", trimws(metadata$QUBIT)))
 
 ### Decontamination
 
+Run decontamination and remove control samples from downstream analysis. 
+
 #### MicroDecon
 
 ```{r}
@@ -152,9 +154,9 @@ decontaminated.table.metadata=merge(decontaminated.table, apscale.info, by=OTU_I
 write.csv(decontaminated.table.metadata, file=file.path(paths$data_processed, "decontaminated_data.csv"), row.names = F) ## save to PC
 ```
 
-
-
 #### Raw sample contamination
+
+Before moving on, investigate the contaminant vertebrate taxa recovered in control samples. 
 
 ```{r}
 
@@ -358,23 +360,20 @@ top.contaminants
 
 ```
 
-
-
 ### Data cleaning and prepping
 
-This block removes human-related taxa (genus Homo) from the dataset and renames the rows using organism IDs. It then isolates the taxonomic classification columns into a separate table called 'taxa'.
+This block removes unidentifiable ASVs, human-related ASVs, and obvious contaminant taxa from the dataset.
 
 ```{r}
 otutab=decontaminated.table.metadata
 
 # Filter unwanted taxa
-data=subset(otutab, Order !="Primates") # if taxonomy information is present in OTU table
-data=subset(data, Kingdom !="NoMatch") # if taxonomy information is present in OTU table
-data=subset(data, Genus !="Cranioleuca") # if taxonomy information is present in OTU table
-
+data=subset(otutab, Order !="Primates")
+data=subset(data, Kingdom !="NoMatch") 
+data=subset(data, Genus !="Cranioleuca") 
 
 row.names(data)=data[[OTU_ID]]
-final=data[,2:177] # Update me!!
+final=data[,2:175]               ## Update me!! Numerical columns only!
 rownames(final)=data[["OTU_ID"]]
 
 final.t=as.data.frame(t(final))
@@ -404,7 +403,7 @@ taxa[[OTU_ID]]=rownames(taxa)
 
 ### Transformations
 
-This code prepares three versions of your OTU table (raw counts, Hellinger-transformed, and eDNA index), then lets you choose one for downstream analysis. The final steps transpose the table so taxa become columns and samples become rows, then merges it with site metadata for statistical testing.
+This code prepares three versions of the OTU table (raw counts, Hellinger-transformed, and eDNA index), then lets you choose one for downstream analysis. The final steps transpose the table so taxa become columns and samples become rows, then merges it with site metadata for statistical testing. Currently running read counts for presence-absence analysis on Jaccard dissimilarities.
 
 #### Vertebrate Reads (no transformation)
 
@@ -414,7 +413,7 @@ table.raw=final[, 2:(nsample+1)]
 final_reads=final # make a copy for raw reads (will not undergo transformations)
 table.reads=final_reads[,2:(nsample+1)]
 
-sum(table.reads)
+sum(table.reads) #total remaining reads
 
 table.reads.t <- as.data.frame(t(table.reads))  # Flip OTU table so taxa as columns
 
@@ -507,7 +506,7 @@ data_long=merge(data_long, apscale.info, by=OTU_ID)
 write.csv(data_long, file=file.path(paths$data_processed, "data_long_combined.csv"), row.names = F)
 ```
 
-## 2. Treatment Summaries
+## 2. Treatment Performance
 
 ### A. Total DNA Concentration
 
@@ -526,9 +525,6 @@ qubit_by_sample <- metadata %>%
     suffix   = str_sub(Unique_SAMPLE_ID, -1),
     PAIR_ID  = str_sub(Unique_SAMPLE_ID, 1, -2)
   )
-
-# OR, if you want to be more explicit:
-#qubit_by_sample <- data_long %>% dplyr::select(SAMPLE, Run, TREATMENT, FILTRATION, EXTRACTION, QUBIT, SITE) %>% distinct()
 
 qubit_by_sample %>% 
   group_by(Run) %>% 
@@ -578,7 +574,7 @@ qubit_by_sample %>%
     n = n()
   )
 
-# By TREATMENT - Boxplot with jitter (QUBIT) - CORRECTED
+# By TREATMENT
 meanqubitplot=ggplot(qubit_by_sample, aes(x = TREATMENT, y = QUBIT, fill = TREATMENT)) +
   geom_violin(alpha = 0.5, scale = "width") +  
   geom_boxplot(width = 0.2, alpha = 0.7) +     
@@ -600,6 +596,8 @@ meanqubitplot
 ```
 
 #### Pairing samples
+
+We had a balanced design with 24 extracts per treatment, verify the correct matching of paired samples...
 
 ```{r}
 qubit_by_meta <- metadata %>%
@@ -789,10 +787,6 @@ samples_keep <- metadata.raw %>%
 stopifnot(!anyDuplicated(samples_keep$Sample_ID))
 
 
-# ---------------------------------------------------------------
-# 2. Sum reads per sample at each processing stage
-# ---------------------------------------------------------------
-
 sum_reads <- function(mat, stage_name, otu_col = "OTU_ID") {
 
   mat <- as.data.frame(mat)
@@ -820,11 +814,6 @@ reads_by_stage <- bind_rows(
   sum_reads(table.reads, "final")
 )
 
-
-# ---------------------------------------------------------------
-# 3. Combine processing stages
-# ---------------------------------------------------------------
-
 reads_wide <- reads_by_stage %>%
   pivot_wider(
     names_from = stage,
@@ -840,26 +829,7 @@ reads_wide <- reads_by_stage %>%
   )
 
 
-# ---------------------------------------------------------------
-# 4. Check read-count consistency
-# ---------------------------------------------------------------
-
-# These checks assume each processing stage is a subset
-# of the preceding stage.
-
-if (any(reads_wide$postdecon > reads_wide$raw)) {
-  warning("Some post-decontamination counts exceed raw counts.")
-}
-
-if (any(reads_wide$final > reads_wide$postdecon)) {
-  warning("Some final counts exceed post-decontamination counts.")
-}
-
-
-# ---------------------------------------------------------------
-# 5. Calculate read retention
-# ---------------------------------------------------------------
-
+# Calculate read retention
 reads_wide <- reads_wide %>%
   mutate(
     status = case_when(
@@ -876,9 +846,6 @@ reads_wide <- reads_wide %>%
     )
   )
 
-# ---------------------------------------------------------------
-# 7. Plot
-# ---------------------------------------------------------------
 
 plot_df <- reads_wide %>%
   filter(!is.na(proportion_retained))
@@ -921,11 +888,9 @@ pctsurvplot
 
 #### Supplementary table
 
-```{r}
-# ---------------------------------------------------------------
-# 6. Supplementary table
-# ---------------------------------------------------------------
+Audit reads processed by APSCALE, decontaminated, used for analysis...
 
+```{r}
 supp_table <- reads_wide %>%
   transmute(
     Unique_SAMPLE_ID,
@@ -952,10 +917,6 @@ write.csv(
 #### Model B
 
 ```{r}
-# ---------------------------------------------------------------
-# 8. Beta-binomial GLMM
-# ---------------------------------------------------------------
-
 surv_model_data <- reads_wide %>%
   filter(raw > 0) %>%
   mutate(
@@ -1027,7 +988,6 @@ surv_pairwise <- as.data.frame(
 surv_pairwise
 ```
 
-
 ### C. ASV recovery
 
 #### Panel C
@@ -1050,10 +1010,6 @@ total_long <- community.table %>%
   )
 
 
-# ---------------------------------------------------------------
-# 2. Attach sample metadata
-# ---------------------------------------------------------------
-
 total_long <- total_long %>%
   inner_join(
     samples_keep %>%
@@ -1070,10 +1026,7 @@ total_long <- total_long %>%
   )
 
 
-# ---------------------------------------------------------------
-# 3. Calculate ASV richness per sample
-# ---------------------------------------------------------------
-
+# Calculate ASV richness per sample
 total_asv_richness <- total_long %>%
   group_by(
     Sample_ID,
@@ -1117,10 +1070,6 @@ total_asv_richness <- samples_keep %>%
   )
 
 
-# ---------------------------------------------------------------
-# 4. Summary statistics
-# ---------------------------------------------------------------
-
 total_asv_richness %>%
   group_by(TREATMENT, Marker) %>%
   summarise(
@@ -1133,10 +1082,6 @@ total_asv_richness %>%
     .groups = "drop"
   )
 
-
-# ---------------------------------------------------------------
-# 5. Plot
-# ---------------------------------------------------------------
 
 totalasvplot <- ggplot(
   total_asv_richness,
@@ -1192,10 +1137,6 @@ asv_model_data <- total_asv_richness %>%
   )
 
 
-# ---------------------------------------------------------------
-# 7. Negative binomial GLMM
-# ---------------------------------------------------------------
-
 m_asv <- glmmTMB(
   n_ASVs ~ TREATMENT + Marker + (1 | PAIR_ID),
   family = nbinom2(link = "log"),
@@ -1213,10 +1154,6 @@ anova(m_asv_null, m_asv)
 # Wald test
 car::Anova(m_asv, type = "II")
 
-
-# ---------------------------------------------------------------
-# 8. Pairwise comparisons
-# ---------------------------------------------------------------
 
 emm_asv <- emmeans(
   m_asv,
@@ -1263,7 +1200,7 @@ ggsave(
 )
 ```
 
-###Pairwise combined results
+### Pairwise combined results
 
 ```{r}
 pairwise_all <- bind_rows(
@@ -1278,8 +1215,7 @@ write.csv(pairwise_all, file=file.path(paths$results_tables, "model_pairwise_com
 
 ## 3. Community dissimilarity
 
-This code calculates community dissimilarity using a chosen distance method (e.g., Bray-Curtis), then runs non-metric multidimensional scaling (NMDS) to visualize how samples cluster in 2D space, with ellipses showing 95% confidence intervals for each group. It then uses envfit to identify which environmental or metadata variables are significantly correlated with the community patterns (p < 0.05), adding them as arrows to the NMDS plot to show direction and strength of influence.
-
+Run independent marker-specific diversity analyses to generate separate NMDS plots for MiBird and Tele02 datasets.
 
 ```{r}
 table.dist<- vegdist(community.table.t, method=distance.method, binary=F) # distance matrix from community OTU table
@@ -1294,8 +1230,8 @@ PDAT_Teleo2$Marker="Teleo2"
 PDAT=rbind(PDAT_MiBird, PDAT_Teleo2)
 
 facet_labels <- c(
-  "MiBird" = "MiBird (Stress = 0.08)",
-  "Teleo2" = "Teleo2 (Stress = 0.15)"
+  "MiBird" = "MiBird (Stress = 0.09)",
+  "Teleo2" = "Teleo2 (Stress = 0.16)"
 )
 
 # Rename the Marker factor
@@ -1334,56 +1270,50 @@ ggsave(
 
 ## 4. Hill diversity
 
-This code calculates Hill diversity (richness at q=0, Shannon at q=1, and Simpson at q=2) for each sample using the iNEXT package, then standardizes all samples to the same coverage level (95% of the minimum coverage) for fair comparison. It produces two visualizations: group comparison plots showing diversity across your grouping variable (e.g., sites or treatments) using violin-boxplots, and a richness over time plot with a dashed line connecting medians across ordered dates.
+This code calculates Hill diversity (richness at q=0, Shannon at q=1, and Simpson at q=2) for each sample using the iNEXT package, then standardizes all samples to the same coverage level (65% coverage) for more fair comparison.
 
 #### Calculation
+
+Determine overall estimate of sample coverage with all samples pooled. 
 
 ```{r}
 # Remove any species (rows) that were never detected
 table_pa_clean <- table_pa[rowSums(table_pa) > 0, ]
 
-# Remove any sites (columns) with no species (optional but recommended)
+# Remove any sites (columns) with no species
 table_pa_clean <- table_pa_clean[, colSums(table_pa_clean) > 0]
 
-# Convert to a matrix to strip any problematic attributes
 table_pa_matrix <- as.matrix(table_pa_clean)
 
-# Remove any lingering attributes
 attributes(table_pa_matrix) <- list(
   dim = dim(table_pa_matrix),
   dimnames = dimnames(table_pa_matrix)
 )
 
-# Get the number of sites (samples)
 n_sites <- ncol(table_pa_clean)
 
-# Calculate incidence frequencies (number of sites where each species occurs)
 incidence_freq <- rowSums(table_pa)
 
 # Remove species with zero incidence (not detected anywhere)
 incidence_freq <- incidence_freq[incidence_freq > 0]
 
-# Create the correct data structure for iNEXT
-# First element = number of sites, then all incidence frequencies
 inext_data <- c(n_sites, incidence_freq)
 
-# Now run iNEXT with datatype = "incidence_freq"
 out <- iNEXT::iNEXT(
   x = inext_data,
   datatype = "incidence_freq",
   q = 0)
 
-# Check results
 ggiNEXT(out, type = 3) + My_Theme
 
-# Your data has one assemblage, so the coverage is just the single value
 coverage_info <- DataInfo(table_pa_clean, datatype = "incidence_raw")
 target_coverage <- coverage_info$SC 
 print(paste("Target coverage:", target_coverage))
 ```
 
-
 ### By treatment
+
+Separate estimates by sampling treatment at both the vertebrate ASV level and genus level.
 
 #### ASV level
 
@@ -1538,8 +1468,6 @@ print(paste("ASV-level: 213 ASVs × 105 samples"))
 print(paste("Genus-level:", nrow(table_pa_genus), "genera ×", ncol(table_pa_genus), "samples"))
 
 
-# 2. PREPARE METADATA FOR GENUS-LEVEL DATA
-# ----------------------------------------------------------------------------
 # Get treatment information
 metadata_subset <- metadata[metadata$Sample_ID %in% colnames(table_pa_genus), ]
 metadata_subset <- metadata_subset[match(colnames(table_pa_genus), metadata_subset$Sample_ID), ]
@@ -1551,8 +1479,6 @@ treatments_sorted <- sort(treatments)
 names(cols.method) <- treatments_sorted
 
 
-# 3. PREPARE iNEXT DATA FOR EACH TREATMENT
-# ----------------------------------------------------------------------------
 treatment_data_genus <- list()
 
 for (treatment in treatments) {
@@ -1591,8 +1517,6 @@ print(paste("Number of treatments with data:", length(treatment_data_genus)))
 print(names(treatment_data_genus))
 
 
-# 4. RUN iNEXT ON GENUS-LEVEL DATA
-# ----------------------------------------------------------------------------
 if (length(treatment_data_genus) > 0) {
   out_combined_genus <- iNEXT::iNEXT(
     x = treatment_data_genus,
@@ -1613,8 +1537,6 @@ if (length(treatment_data_genus) > 0) {
   print(cols_method_ordered)
   
   
-  # 5. CREATE GENUS-LEVEL PLOTS
-  # --------------------------------------------------------------------------
   # Plot 1: Sample-size-based R/E curves
   p1_genus <- ggiNEXT(out_combined_genus, type = 1, color.var = "Assemblage") +
     theme_bw(base_size = 14) +
@@ -1646,8 +1568,6 @@ if (length(treatment_data_genus) > 0) {
     scale_fill_manual(values = cols_method_ordered)
   
   
-  # 6. DISPLAY PLOTS
-  # -----------------------------------------------------------------------
   print(p1_genus)
   print(p2_genus)
   print(p3_genus)
@@ -1673,9 +1593,7 @@ ggsave(
 ```
 
 
-## 5. Sampling effort
-
-### Sequence depth rarefaction
+## 5. Sequence depth rarefaction
 
 ```{r}
 rarecurve(table.reads.t, step = 1000, col = rainbow(nrow(table.reads.t)), label = F, xlab = "Sequence Depth",  ylab = "MOTUs")
@@ -1707,10 +1625,6 @@ ncom=ncol(com)
 ### Pooled
 
 ```{r}
-# ============================================
-# HEATMAP - LOG-TRANSFORMED SUMMED READS BY TREATMENT
-# ============================================
-
 library(pheatmap)
 
 # Match samples
@@ -1816,10 +1730,6 @@ write.csv(genus_summary, file.path(paths$results_tables,paste0("heatmap_summary.
 ```{r}
 library(pheatmap)
 
-# --------------------------------------------------
-# 1. Identify negative control samples
-# --------------------------------------------------
-
 control_meta <- metadata.raw %>%
   filter(SampleType != "Sample") %>%
   arrange(SampleType)
@@ -1828,10 +1738,6 @@ control_samples <- intersect(
   control_meta[[SAMPLE]],
   names(otutab.predecon)
 )
-
-# --------------------------------------------------
-# 2. Extract raw reads from negative controls
-# --------------------------------------------------
 
 control_data <- otutab.predecon %>%
   dplyr::select(
@@ -1842,10 +1748,6 @@ control_data <- otutab.predecon %>%
       dplyr::select(all_of(c(OTU_ID, "Genus"))),
     by = OTU_ID
   )
-
-# --------------------------------------------------
-# 3. Aggregate raw reads by Genus
-# --------------------------------------------------
 
 control_genus <- control_data %>%
   mutate(
@@ -1864,10 +1766,6 @@ control_genus <- control_data %>%
     .groups = "drop"
   )
 
-# --------------------------------------------------
-# 4. Create genus x control sample matrix
-# --------------------------------------------------
-
 heatmap_data <- as.data.frame(control_genus)
 
 rownames(heatmap_data) <- heatmap_data$Genus
@@ -1882,10 +1780,6 @@ heatmap_data <- heatmap_data[
   ,
   drop = FALSE
 ]
-
-# --------------------------------------------------
-# 5. Create column annotations
-# --------------------------------------------------
 
 annotation_col <- control_meta %>%
   filter(.data[[SAMPLE]] %in% control_samples) %>%
@@ -1915,15 +1809,7 @@ sample_labels <- control_meta %>%
   arrange(match(.data[[SAMPLE]], control_samples)) %>%
   pull(FIELD_ID)
 
-# --------------------------------------------------
-# 6. Log-transform raw read counts
-# --------------------------------------------------
-
 heatmap_data_log <- log1p(heatmap_data)
-
-# --------------------------------------------------
-# 7. Generate heatmap
-# --------------------------------------------------
 
 heatmap_controls <- pheatmap(
   heatmap_data_log,
@@ -1968,10 +1854,6 @@ ggsave(
 #### Method contamination
 
 ```{r}
-# ---------------------------------------------------------------
-# 1. Build control_totals — Marker from metadata, not OTU table
-# ---------------------------------------------------------------
-
 control_totals <- otutab.predecon %>%
   dplyr::select(
     all_of(c(OTU_ID, control_samples))          # OTU table columns only
@@ -1998,11 +1880,6 @@ control_totals <- otutab.predecon %>%
 control_totals <- control_totals %>%
   filter(SampleType != "Sample")
 
-# ---------------------------------------------------------------
-# 2. Descriptive summary per filtration x marker
-#    (KW/Dunn is not appropriate at this n; describe instead)
-# ---------------------------------------------------------------
-
 control_summary <- control_totals %>%
   group_by(FILTRATION, Marker) %>%
   summarise(
@@ -2023,11 +1900,6 @@ write.csv(
   file = file.path(paths$results_tables, "extraction_blank_summary_MiBird.csv"),
   row.names = FALSE
 )
-
-# ---------------------------------------------------------------
-# 3. Compute blank reads as a fraction of biological signal
-#    (per marker: blank reads / median biological reads)
-# ---------------------------------------------------------------
 
 # Median biological read count per marker
 bio_cols <- metadata$Sample_ID[metadata$Sample_ID %in% colnames(otutab.predecon)]
@@ -2072,10 +1944,6 @@ write.csv(
   row.names = FALSE
 )
 
-# ---------------------------------------------------------------
-# 4. Plot — log scale handling zeros, faceted by marker
-# ---------------------------------------------------------------
-
 # Add 1 so zeros appear at 1 rather than being dropped by log10
 control_totals <- control_totals %>%
   mutate(total_reads_plot = total_reads + 1)
@@ -2115,7 +1983,7 @@ contammethod <- ggplot(
   scale_y_continuous(trans  = scales::pseudo_log_trans(sigma = 1), breaks = c(0, 1, 10, 100, 1000, 10000),labels = c("0", "1", "10", "100", "1,000", "10,000")) +
   labs(
     x = "",
-    y = "Vertebrate reads\nin extraction blanks"
+    y = "Vertebrate reads\nin blanks"
   ) +
   My_Theme +
   theme(
