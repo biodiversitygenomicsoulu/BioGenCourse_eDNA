@@ -135,7 +135,7 @@ rank_filtration$Genus=rank_filtration$taxon
 rank_filtration$taxon=NULL
 rank_filtration=merge(unique_taxonomy, rank_filtration, by="Genus")
 
-write.csv(rank_filtration, file.path(paths$data_processed, "2upsetdata_method.csv"), row.names = F)
+write.csv(rank_filtration, file.path(paths$data_processed, "upsetdata_method.csv"), row.names = F)
 ```
 
 # Upset Plot by ASV
