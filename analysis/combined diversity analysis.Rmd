@@ -1645,7 +1645,7 @@ heatmap_data_log <- log1p(heatmap_data)
 
 
 # Create heatmap (no scaling)
-heatmap=pheatmap(heatmap_data_log,
+pooledheatmap=pheatmap(heatmap_data_log,
          scale = "none", fontsize_row = 10,
          fontsize_col = 8,
          angle_col = 45,
@@ -1655,9 +1655,9 @@ heatmap=pheatmap(heatmap_data_log,
          show_colnames = TRUE,
          cluster_rows = F,
          cluster_cols = T,
-         color = colorRampPalette(c("white", "pink", "firebrick3"))(100),
+         color = colorRampPalette(c("white", "pink", "black"))(100),
          legend = TRUE, legend_title = "Read counts")
-heatmap
+pooledheatmap
 
 ggsave(
   filename=file.path(paths$results_figs,paste0("heatmap_", GROUPING, ".pdf")),
@@ -1718,14 +1718,71 @@ write.csv(genus_summary, file.path(paths$results_tables,paste0("heatmap_summary.
 ```
 
 
+### By Marker
+
+```{r}
+
+heatmap_df <- data_long %>%
+  filter(!is.na(Genus), !is.na(Class)) %>%
+  group_by(Marker, Class, Genus) %>%
+  summarise(abundance = sum(abundance, na.rm = TRUE), .groups = "drop")
+
+genus_class <- heatmap_df %>%
+  distinct(Genus, Class) %>%
+  arrange(factor(Class, levels = c("Aves", sort(setdiff(unique(Class), "Aves")))),
+          Genus)
+
+heatmap_mat <- heatmap_df %>%
+  dplyr::select(-Class) %>%                          
+  pivot_wider(names_from = Genus, values_from = abundance, values_fill = 0) %>%
+  column_to_rownames("Marker") %>%
+  as.matrix()
+storage.mode(heatmap_mat) <- "numeric"
+
+# Order columns by Class, then Genus
+heatmap_mat <- heatmap_mat[, genus_class$Genus, drop = FALSE]
+
+heatmap_data_log <- log1p(heatmap_mat)
+
+ann_col <- data.frame(Class = genus_class$Class,
+                      row.names = genus_class$Genus)
+
+gaps_col <- cumsum(rle(genus_class$Class)$lengths)
+gaps_col <- gaps_col[-length(gaps_col)]                # drop last edge
+
+
+markerheatmap=pheatmap(heatmap_data_log,
+         scale = "none",
+         annotation_col = ann_col,
+         fontsize_row = 10,
+         fontsize_col = 6,
+         angle_col = 90,
+         cellwidth = 8,
+         cellheight = 25,
+         show_rownames = TRUE,
+         show_colnames = TRUE,
+         cluster_rows = FALSE,          # keep Marker order
+         cluster_cols = FALSE,          # keep Class/Genus order
+         gaps_col = gaps_col,           # blank gaps between Classes
+         color = colorRampPalette(c("white", "pink", "black"))(100),
+         legend = TRUE,
+         legend_title = "Read counts")
+
+ggsave(
+  filename=file.path(paths$results_figs,paste0("heatmap_marker.pdf")),
+  plot    =markerheatmap,
+  width   =11,
+  height  =3,
+  units   ="in",
+  device  =cairo_pdf,
+  family  ="Arial")
+```
 
 ##7.  Negative Controls
 
 ### Heatmap 
 
 ```{r}
-library(pheatmap)
-
 control_meta <- metadata.raw %>%
   filter(SampleType != "Sample") %>%
   arrange(SampleType)
